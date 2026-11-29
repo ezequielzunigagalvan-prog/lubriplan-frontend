@@ -47,3 +47,15 @@
 .mpc-group .mpc-list { grid-template-columns: 1fr; }
 .mpc-more { justify-self: start; border: 0; background: transparent; padding: 2px 4px; font: inherit; font-size: 12px; font-weight: 800; color: #2563eb; cursor: pointer; }
 .mpc-more:hover { text-decoration: underline; }
+
+/* Crear pendiente */
+.mpc-new { position: relative; }
+.mpc-menu { position: absolute; z-index: 30; left: 0; top: 42px; min-width: 210px; display: grid; gap: 4px; padding: 8px; border-radius: 12px; border: 1px solid #e2e8f0; background: #fff; box-shadow: 0 16px 36px rgba(2, 6, 23, 0.16); }
+.mpc-menu small { padding: 2px 6px 4px; font-size: 11px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.06em; }
+.mpc-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; border-radius: 9px; border: 1px solid transparent; border-left: 4px solid var(--cat); background: #fff; font: inherit; font-size: 13px; font-weight: 800; color: #0f172a; text-align: left; cursor: pointer; }
+.mpc-menu button:hover { background: #f8fafc; border-color: #e2e8f0; border-left-color: var(--cat); }
+.mpc-plant em.is-general { background: #f5f3ff; color: #5b21b6; }
+@media (max-width: 560px) {
+  .mpc-new { width: 100%; }
+  .mpc-menu { left: 0; right: 0; }
+}

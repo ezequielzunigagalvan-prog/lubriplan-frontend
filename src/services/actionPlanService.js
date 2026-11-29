@@ -7,7 +7,8 @@ export const getActionPlan = ({ scope = "mine", includeClosed = false, ownerUser
   if (ownerUserId) qs.set("ownerUserId", String(ownerUserId));
   return httpGet(`/action-plan?${qs}`);
 };
-export const getActionAssignees = () => httpGet("/action-plan/assignees");
+export const getActionAssignees = (plantId = null) =>
+  httpGet(`/action-plan/assignees${plantId ? `?plantId=${encodeURIComponent(plantId)}` : ""}`);
 export const getMyActionSummary = () => httpGet("/action-plan/my-summary");
 export const getActionItem = (id) => httpGet(`/action-plan/${id}`);
 export const createActionItem = (data) => httpPost("/action-plan", data);

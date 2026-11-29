@@ -1,9 +1,9 @@
 // src/components/actionPlan/ActionItemForm.jsx
 // Alta de un pendiente. El admin elige responsable; el supervisor queda como responsable.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Icon } from "../ui/lpIcons";
-import { createActionItem } from "../../services/actionPlanService";
+import { createActionItem, getActionAssignees } from "../../services/actionPlanService";
 import { getEquipment } from "../../services/equipmentService";
 import { CATEGORY, CATEGORY_ORDER, PRIORITY, todayYmd } from "./actionPlanUi";
 
@@ -13,8 +13,16 @@ const addDays = (ymd, n) => {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
 };
 
-export default function ActionItemForm({ category, admin, assignees = [], currentUser, onClose, onSaved }) {
+const NO_ASSIGNEES = [];
+
+// plants: plantas que se pueden elegir (además de "General"); currentPlantId: la planta actual (equipos).
+export default function ActionItemForm({ category, admin, assignees = NO_ASSIGNEES, currentUser, onClose, onSaved, plants = null, currentPlantId = null, defaultPlantId = null }) {
   const today = todayYmd();
+  const choosePlant = Array.isArray(plants);
+  const [plantSel, setPlantSel] = useState(String(defaultPlantId ?? currentPlantId ?? "general"));
+  const [ownerOptions, setOwnerOptions] = useState(assignees);
+  const isGeneral = plantSel === "general";
+  const sameAsCurrent = !choosePlant || String(plantSel) === String(currentPlantId);
   const [form, setForm] = useState({
     category,
     title: "",
@@ -25,7 +33,28 @@ export default function ActionItemForm({ category, admin, assignees = [], curren
     equipmentId: "",
   });
   const [equipments, setEquipments] = useState([]);
+
+  // Responsables posibles según la planta elegida (o de toda la organización si es General)
+  useEffect(() => {
+    if (!admin || !choosePlant) {
+      setOwnerOptions(assignees);
+      return;
+    }
+    let alive = true;
+    getActionAssignees(plantSel)
+      .then((r) => {
+        if (!alive) return;
+        const list = r?.items || [];
+        setOwnerOptions(list);
+        setForm((f) => (list.some((u) => String(u.id) === String(f.ownerUserId)) ? f : { ...f, ownerUserId: "" }));
+      })
+      .catch(() => alive && setOwnerOptions([]));
+    return () => {
+      alive = false;
+    };
+  }, [admin, choosePlant, plantSel, assignees]);
   const [saving, setSaving] = useState(false);
+  const sending = useRef(false); // evita doble alta con doble clic rápido
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -45,20 +74,24 @@ export default function ActionItemForm({ category, admin, assignees = [], curren
 
   const save = async (e) => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || sending.current) return;
+    sending.current = true;
     setSaving(true);
     setError("");
     try {
       const r = await createActionItem({
         ...form,
         ownerUserId: admin ? Number(form.ownerUserId) || null : undefined,
-        equipmentId: form.equipmentId ? Number(form.equipmentId) : null,
+        equipmentId: form.equipmentId && sameAsCurrent && !isGeneral ? Number(form.equipmentId) : null,
+        ...(choosePlant ? { plantId: isGeneral ? "general" : Number(plantSel) } : {}),
       });
+      window.dispatchEvent(new Event("lubriplan:action-plan-changed"));
       toast.success("Pendiente agregado");
       onSaved?.(r?.item);
     } catch (err) {
       setError(err?.message || "No se pudo guardar");
     } finally {
+      sending.current = false;
       setSaving(false);
     }
   };
@@ -76,6 +109,20 @@ export default function ActionItemForm({ category, admin, assignees = [], curren
           </button>
         </div>
         <div className="ap-modal-body">
+          {choosePlant ? (
+            <label className="ap-label">
+              Planta *
+              <select className="ap-input" value={plantSel} onChange={(e) => setPlantSel(e.target.value)}>
+                {plants.map((p) => (
+                  <option key={p.id} value={String(p.id)}>
+                    {p.name}
+                  </option>
+                ))}
+                <option value="general">General (no pertenece a una planta)</option>
+              </select>
+              {isGeneral ? <small className="ap-hint">Lo ven solo el responsable y tú. Útil para pendientes de varias plantas o de la organización.</small> : null}
+            </label>
+          ) : null}
           <div className="ap-label">Grupo</div>
           <div className="ap-cats">
             {CATEGORY_ORDER.map((k) => (
@@ -135,7 +182,7 @@ export default function ActionItemForm({ category, admin, assignees = [], curren
               {admin ? (
                 <select className="ap-input" value={form.ownerUserId} onChange={set("ownerUserId")}>
                   <option value="">Elegir supervisor o administrador</option>
-                  {assignees.map((u) => (
+                  {ownerOptions.map((u) => (
                     <option key={u.id} value={u.id}>
                       {u.name} · {u.role === "ADMIN" ? "Administrador" : "Supervisor"}
                     </option>
@@ -147,7 +194,7 @@ export default function ActionItemForm({ category, admin, assignees = [], curren
             </label>
             <label className="ap-label">
               Equipo (opcional)
-              <select className="ap-input" value={form.equipmentId} onChange={set("equipmentId")}>
+              <select className="ap-input" value={sameAsCurrent && !isGeneral ? form.equipmentId : ""} onChange={set("equipmentId")} disabled={!sameAsCurrent || isGeneral} title={isGeneral ? "Un pendiente general no lleva equipo" : !sameAsCurrent ? "Para ligar un equipo, crea el pendiente desde esa planta" : undefined}>
                 <option value="">Sin equipo</option>
                 {equipments.map((eq) => (
                   <option key={eq.id} value={eq.id}>

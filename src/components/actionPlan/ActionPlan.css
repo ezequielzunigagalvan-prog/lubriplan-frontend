@@ -162,3 +162,7 @@ button.ap-kpi { cursor: pointer; }
 .mv-list b { font-size: 11px; letter-spacing: 0.5px; text-transform: uppercase; color: #475569; }
 .mv-list .is-warn { color: #b45309; }
 @media (max-width: 560px) { .mv-grid { grid-template-columns: 1fr 1fr; } }
+
+/* Pendiente General (sin planta) */
+.ap-general { display: inline-flex; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 900; color: #5b21b6; background: #f5f3ff; border: 1px solid #ddd6fe; }
+.ap-hint { display: block; margin-top: 4px; font-size: 11.5px; font-weight: 600; color: #64748b; }

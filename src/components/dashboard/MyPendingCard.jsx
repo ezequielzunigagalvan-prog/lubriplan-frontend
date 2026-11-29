@@ -1,9 +1,13 @@
 // Acceso rápido "Mis pendientes" (Plan de acción) para administradores y supervisores.
 // Agrupado por planta: cada grupo dice de qué planta es y qué se abre al tocarlo.
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "../ui/lpIcons";
 import { usePlant } from "../../context/PlantContext";
+import { useAuth } from "../../context/AuthContext";
 import useMyPending, { useOpenMyPending } from "../../hooks/useMyPending";
-import { CATEGORY } from "../actionPlan/actionPlanUi";
+import { CATEGORY, CATEGORY_ORDER } from "../actionPlan/actionPlanUi";
+import ActionItemForm from "../actionPlan/ActionItemForm";
+import "../actionPlan/ActionPlan.css";
 import "./MyPendingCard.css";
 
 const PER_PLANT = 4;
@@ -19,7 +23,19 @@ export default function MyPendingCard({ plantId = null, data: given = null }) {
   const own = useMyPending({ enabled: !given });
   const data = given || own;
   const openIn = useOpenMyPending();
-  const { currentPlantId } = usePlant();
+  const { currentPlantId, plants: myPlants } = usePlant();
+  const { user } = useAuth();
+  const admin = String(user?.role || "").toUpperCase() === "ADMIN";
+  const [menu, setMenu] = useState(false);
+  const [newCat, setNewCat] = useState(null);
+  const menuRef = useRef(null);
+
+  useEffect(() => {
+    if (!menu) return undefined;
+    const close = (e) => menuRef.current && !menuRef.current.contains(e.target) && setMenu(false);
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [menu]);
 
   // Solo una planta (dashboard de planta) o todas (panel multiplanta)
   const plants = (data?.byPlant || []).filter((p) => !plantId || String(p.plantId) === String(plantId));
@@ -51,7 +67,44 @@ export default function MyPendingCard({ plantId = null, data: given = null }) {
             <b>{data ? totals.total : "—"}</b> abiertos
           </span>
         </div>
+        <div className="mpc-new" ref={menuRef}>
+          <button type="button" className="mpc-btn" onClick={() => setMenu((v) => !v)} aria-expanded={menu}>
+            <Icon name="plus" size="sm" /> Crear pendiente
+          </button>
+          {menu ? (
+            <div className="mpc-menu" role="menu">
+              <small>¿De qué tipo?</small>
+              {CATEGORY_ORDER.map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="menuitem"
+                  style={{ "--cat": CATEGORY[k].color }}
+                  onClick={() => {
+                    setMenu(false);
+                    setNewCat(k);
+                  }}
+                >
+                  <Icon name={CATEGORY[k].icon} size="sm" /> {CATEGORY[k].label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
       </header>
+
+      {newCat ? (
+        <ActionItemForm
+          category={newCat}
+          admin={admin}
+          currentUser={user}
+          plants={(myPlants || []).map((p) => ({ id: p.id, name: p.name }))}
+          currentPlantId={currentPlantId}
+          defaultPlantId={plantId ?? currentPlantId}
+          onClose={() => setNewCat(null)}
+          onSaved={() => setNewCat(null)}
+        />
+      ) : null}
 
       {!data ? (
         <div className="mpc-empty">Cargando…</div>
@@ -64,20 +117,22 @@ export default function MyPendingCard({ plantId = null, data: given = null }) {
           {plants.map((p) => {
             const list = items.filter((i) => String(i.plantId) === String(p.plantId));
             const rest = p.open - Math.min(PER_PLANT, list.length);
-            const isCurrent = String(p.plantId) === String(currentPlantId);
+            const isGeneral = p.plantId === null;
+            const isCurrent = !isGeneral && String(p.plantId) === String(currentPlantId);
             return (
               <div key={p.plantId} className={`mpc-group ${p.overdue ? "is-alert" : ""}`}>
                 <div className="mpc-group-head">
                   <span className="mpc-plant">
-                    <Icon name="building" size="sm" /> {p.name}
+                    <Icon name={isGeneral ? "list" : "building"} size="sm" /> {p.name}
+                    {isGeneral ? <em className="is-general">sin planta</em> : null}
                     {isCurrent && !plantId ? <em>planta actual</em> : null}
                   </span>
                   <span className="mpc-group-count">
                     {p.overdue ? <b className="is-red">{p.overdue} vencido{p.overdue === 1 ? "" : "s"}</b> : null}
                     {p.open} abierto{p.open === 1 ? "" : "s"}
                   </span>
-                  <button type="button" className="mpc-btn" onClick={() => openIn(p.plantId)} title={`Abrir Mis pendientes en ${p.name}`}>
-                    Abrir en {plantId ? "Plan de acción" : p.name} <Icon name="chevRight" size="sm" />
+                  <button type="button" className="mpc-btn" onClick={() => openIn(p.plantId)} title={isGeneral ? "Abrir mis pendientes generales" : `Abrir Mis pendientes en ${p.name}`}>
+                    {isGeneral ? "Abrir generales" : `Abrir en ${plantId ? "Plan de acción" : p.name}`} <Icon name="chevRight" size="sm" />
                   </button>
                 </div>
                 <ul className="mpc-list">
@@ -90,7 +145,7 @@ export default function MyPendingCard({ plantId = null, data: given = null }) {
                           className={`mpc-item ${i.overdue ? "is-overdue" : ""}`}
                           onClick={() => openIn(i.plantId, i.id)}
                           style={{ "--cat": cat.color }}
-                          title={`Abrir “${i.title}” en ${p.name}`}
+                          title={isGeneral ? `Abrir “${i.title}” (general)` : `Abrir “${i.title}” en ${p.name}`}
                         >
                           <span className="mpc-item-main">
                             <b>{i.title}</b>

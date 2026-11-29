@@ -39,6 +39,7 @@ function ItemCard({ item, onOpen, showOwner }) {
     <button type="button" className={`ap-item ${item.overdue ? "is-overdue" : ""} ${done ? "is-done" : ""}`} onClick={() => onOpen(item.id)}>
       <div className="ap-item-top">
         <span className={`ap-prio ${pr.cls}`}>{pr.label}</span>
+        {item.plantId === null ? <span className="ap-general">General</span> : null}
         <span className={`ap-due ${item.overdue ? "is-red" : left <= 2 && !done ? "is-amber" : ""}`}>
           <Icon name={done ? "check" : "calendar"} size="sm" /> {due}
         </span>
@@ -256,6 +257,9 @@ export default function ActionPlanPage() {
           admin={admin}
           assignees={assignees}
           currentUser={user}
+          plants={currentPlant ? [{ id: currentPlantId, name: currentPlant.name }] : []}
+          currentPlantId={currentPlantId}
+          defaultPlantId={currentPlantId}
           onClose={() => setFormCategory(null)}
           onSaved={(item) => {
             setFormCategory(null);

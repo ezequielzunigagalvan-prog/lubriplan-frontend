@@ -6,7 +6,13 @@ import { getMyActionSummary } from "../services/actionPlanService";
 
 export default function useMyPending({ enabled = true } = {}) {
   const [data, setData] = useState(null);
+  const [version, setVersion] = useState(0);
   const { currentPlantId } = usePlant();
+  useEffect(() => {
+    const bump = () => setVersion((v) => v + 1);
+    window.addEventListener("lubriplan:action-plan-changed", bump);
+    return () => window.removeEventListener("lubriplan:action-plan-changed", bump);
+  }, []);
   useEffect(() => {
     if (!enabled) return undefined;
     let alive = true;
@@ -16,7 +22,7 @@ export default function useMyPending({ enabled = true } = {}) {
     return () => {
       alive = false;
     };
-  }, [currentPlantId, enabled]);
+  }, [currentPlantId, enabled, version]);
   return data;
 }
 
