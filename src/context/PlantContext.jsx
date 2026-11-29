@@ -39,7 +39,19 @@ export function PlantProvider({ children }) {
     setLoadingPlants(true);
 
     try {
-      const data = await apiFetch("/plants");
+      let data;
+      try {
+        data = await apiFetch("/plants");
+      } catch (e) {
+        // La planta guardada en el navegador ya no está disponible (desactivada o sin acceso):
+        // se olvida y se vuelve a pedir la lista; antes la app quedaba trabada en este error.
+        if (String(e?.message || "").includes("PLANT_FORBIDDEN") || e?.status === 403) {
+          localStorage.removeItem("lp_currentPlantId");
+          data = await apiFetch("/plants");
+        } else {
+          throw e;
+        }
+      }
       const list = Array.isArray(data?.plants) ? data.plants : [];
 
       setPlants(list);

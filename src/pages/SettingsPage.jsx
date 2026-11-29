@@ -1,1442 +1,562 @@
 // src/pages/SettingsPage.jsx
+// Ajustes de la planta actual (solo ADMIN). Cada planta guarda los suyos; si aún no tiene,
+// usa la configuración general hasta que se guarde algo.
+//  - Secciones definidas en una sola lista (antes: ~20 estados sueltos y 1,400 líneas de estilos en línea).
+//  - Recordatorio diario de atrasadas: encendido, hora, destinatarios, fines de semana,
+//    vista previa de lo que saldría hoy y botón "Enviar ahora".
+//  - Historial de cambios de la planta con filtros y detalle antes → después.
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import MainLayout from "../layouts/MainLayout";
-import { getSettings, updateSettings } from "../services/settingsService";
+import { getSettings, updateSettings, getOverdueReminderPreview, sendOverdueReminderNow } from "../services/settingsService";
 import { getAuditLog } from "../services/auditLogService";
 import { useAuth } from "../context/AuthContext";
 import { usePlant } from "../context/PlantContext";
 import { Icon } from "../components/ui/lpIcons";
+import "./TechniciansPage.css";
+import "./SettingsPage.css";
 
-function clampNum(v, min, max) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return min;
-  return Math.max(min, Math.min(max, n));
-}
+const HOURS = Array.from({ length: 18 }, (_, i) => i + 5); // 5:00 a 22:00
 
-function toInt(v, min, max) {
-  return Math.trunc(clampNum(v, min, max));
-}
+const SECTIONS = [
+  {
+    id: "execution",
+    title: "Ejecución y evidencia",
+    sub: "Qué se pide al completar actividades y órdenes preventivas.",
+    icon: "checkCircle",
+    tone: "is-green",
+    rows: [
+      { key: "executionEvidenceRequired", title: "Evidencia obligatoria", desc: "Pide foto o nota al completar una actividad o una ruta de una orden preventiva (OLP)." },
+      { key: "requiresPhotoOLP", title: "Foto en órdenes preventivas (OLP)", desc: "Las nuevas órdenes OLP piden foto en cada ruta (se puede cambiar en cada orden)." },
+    ],
+  },
+  {
+    id: "inventory",
+    title: "Inventario",
+    sub: "Control de existencias de lubricantes.",
+    icon: "drop",
+    tone: "is-blue",
+    rows: [
+      { key: "preventNegativeStock", title: "Evitar stock negativo", desc: "Bloquea descuentos que dejarían el inventario por debajo de cero." },
+      { key: "lowStockWarningEnabled", title: "Aviso de stock bajo", desc: "Notifica cuando un lubricante llega a su mínimo." },
+    ],
+  },
+  {
+    id: "emails",
+    title: "Correos y avisos automáticos",
+    sub: "Qué se envía solo, sin que nadie lo pida.",
+    icon: "bell",
+    tone: "is-orange",
+    rows: [
+      { key: "criticalActivityEmailEnabled", title: "Actividad con condición crítica", desc: "Correo cuando una actividad se completa con condición CRÍTICO." },
+      { key: "conditionReportEmailEnabled", title: "Reporte de condición", desc: "Correo cuando se levanta un reporte de condición del equipo." },
+      { key: "monthlyReportEmailEnabled", title: "Reporte mensual", desc: "Envío automático del reporte ejecutivo del mes." },
+      { key: "monthlyTechSummaryEnabled", title: "Resumen mensual a técnicos", desc: "El último día del mes cada técnico recibe en la campana su cumplimiento." },
+    ],
+  },
+  {
+    id: "alerts",
+    title: "Alertas e inteligencia",
+    sub: "Señales en el panel y resumen con IA.",
+    icon: "spark",
+    tone: "is-violet",
+    rows: [
+      { key: "technicianOverloadEnabled", title: "Sobrecarga de técnicos", desc: "Señala técnicos con más carga de la que pueden atender." },
+      { key: "predictiveAlertsEnabled", title: "Alertas predictivas", desc: "Días para agotar inventario, reincidencias y consumo anómalo." },
+      { key: "aiSummaryEnabled", title: "Resumen inteligente (IA)", desc: "Lectura ejecutiva del panel y del reporte mensual." },
+    ],
+  },
+];
 
-function toFloat(v, min, max, decimals = 2) {
-  const n = clampNum(v, min, max);
-  const f = Number(n.toFixed(decimals));
-  return Number.isFinite(f) ? f : min;
-}
+const ADVANCED = [
+  { key: "overloadWindowDays", title: "Ventana de carga (días)", min: 1, max: 60, step: 1 },
+  { key: "overloadOverdueLookbackDays", title: "Atrasadas consideradas (días hacia atrás)", min: 1, max: 365, step: 1 },
+  { key: "overloadCapacityPerDay", title: "Capacidad por técnico al día", min: 1, max: 50, step: 1 },
+  { key: "overloadWarnRatio", title: "Umbral de aviso (× capacidad)", min: 1, max: 5, step: 0.05 },
+  { key: "overloadCriticalRatio", title: "Umbral crítico (× capacidad)", min: 1, max: 5, step: 0.05 },
+];
 
-function Card({ title, subtitle, icon = "settings", children, right = null, accent = "#0f172a" }) {
-  const iconBg = `${accent}18`;
-  const iconBorder = `${accent}28`;
+const REMINDER_KEYS = ["overdueReminderEnabled", "overdueReminderHour", "overdueReminderTechnicians", "overdueReminderManagers", "overdueSummaryEmailEnabled", "overdueReminderSkipWeekends"];
+const ALL_KEYS = [...SECTIONS.flatMap((s) => s.rows.map((r) => r.key)), ...REMINDER_KEYS, ...ADVANCED.map((a) => a.key)];
 
+const LABELS = Object.fromEntries([
+  ...SECTIONS.flatMap((s) => s.rows.map((r) => [r.key, r.title])),
+  ...ADVANCED.map((a) => [a.key, a.title]),
+  ["overdueReminderEnabled", "Recordatorio diario de atrasadas"],
+  ["overdueReminderHour", "Hora del recordatorio"],
+  ["overdueReminderTechnicians", "Recordatorio a técnicos"],
+  ["overdueReminderManagers", "Recordatorio a supervisores y administradores"],
+  ["overdueSummaryEmailEnabled", "Correo diario de atrasadas"],
+  ["overdueReminderSkipWeekends", "Sin recordatorio en fin de semana"],
+  ["recordatorioEnviadoManual", "Recordatorio enviado a mano (avisos)"],
+]);
+
+const MODELS = ["AppSettings", "PreventiveOrder", "ActionItem", "Plant", "UserPlant", "User", "Technician", "Equipment", "Route", "Lubricant", "Execution", "PurchaseOrder"];
+const MODEL_LABEL = {
+  AppSettings: "Ajustes",
+  PreventiveOrder: "Orden preventiva",
+  ActionItem: "Plan de acción",
+  Plant: "Planta",
+  UserPlant: "Acceso a planta",
+  User: "Usuario",
+  Technician: "Técnico",
+  Equipment: "Equipo",
+  Route: "Ruta",
+  Lubricant: "Lubricante",
+  Execution: "Actividad",
+  PurchaseOrder: "Orden de compra",
+};
+const ACTION_LABEL = { CREATE: "Alta", UPDATE: "Cambio", DELETE: "Baja", STATE_CHANGE: "Cambio de estado" };
+
+const pick = (s) => Object.fromEntries(ALL_KEYS.map((k) => [k, s?.[k]]));
+const fmtHour = (h) => `${String(h).padStart(2, "0")}:00`;
+const showVal = (v) => (v === true ? "Sí" : v === false ? "No" : v == null ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v));
+
+function Switch({ checked, onChange, disabled, label }) {
   return (
-    <div style={{ ...card, borderTop: `4px solid ${accent}` }}>
-      <div style={cardHeader}>
-        <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
-          <div style={{ ...cardIconBox, background: iconBg, color: accent, border: `1px solid ${iconBorder}` }}>
-            <Icon name={icon} />
-          </div>
-          <div style={{ minWidth: 0 }}>
-            <div style={cardTitle}>{title}</div>
-            {subtitle ? <div style={cardSubtitle}>{subtitle}</div> : null}
-          </div>
-        </div>
-        {right}
-      </div>
-      <div style={{ marginTop: 14, display: "grid", gap: 10, paddingLeft: 2 }}>{children}</div>
-    </div>
-  );
-}
-
-function RowItem({ title, description, right }) {
-  const [hover, setHover] = useState(false);
-  return (
-    <div
-      style={{
-        ...rowItem,
-        boxShadow: hover ? "0 4px 14px rgba(2,6,23,0.06)" : "0 2px 6px rgba(2,6,23,0.03)",
-        border: hover ? "1px solid rgba(203,213,225,0.9)" : "1px solid rgba(226,232,240,0.9)",
-      }}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-    >
-      <div style={{ minWidth: 0 }}>
-        <div style={rowTitle}>{title}</div>
-        {description ? <div style={rowDescription}>{description}</div> : null}
-      </div>
-      <div style={{ flexShrink: 0 }}>{right}</div>
-    </div>
-  );
-}
-
-function Field({ label, hint, children }) {
-  return (
-    <div style={{ display: "grid", gap: 6 }}>
-      <div>
-        <div style={fieldLabel}>{label}</div>
-        {hint ? <div style={fieldHint}>{hint}</div> : null}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function Input({ value, onChange, disabled, type = "number", step, min, max, placeholder }) {
-  return (
-    <input
-      value={value}
-      onChange={onChange}
-      disabled={disabled}
-      type={type}
-      step={step}
-      min={min}
-      max={max}
-      placeholder={placeholder}
-      style={{ ...input, ...(disabled ? inputDisabled : {}) }}
-    />
-  );
-}
-
-function Toggle({ checked, onChange, disabled, onLabel = "Activo", offLabel = "Inactivo" }) {
-  const active = Boolean(checked);
-  return (
-    <button
-      type="button"
-      onClick={() => !disabled && onChange(!active)}
-      disabled={disabled}
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 9,
-        background: "none",
-        border: "none",
-        cursor: disabled ? "not-allowed" : "pointer",
-        padding: 0,
-        opacity: disabled ? 0.55 : 1,
-      }}
-      title={active ? "Activado — clic para desactivar" : "Desactivado — clic para activar"}
-    >
-      <span
-        style={{
-          position: "relative",
-          display: "block",
-          width: 44,
-          height: 24,
-          borderRadius: 999,
-          background: active ? "#f97316" : "rgba(203,213,225,0.9)",
-          border: active ? "1px solid rgba(249,115,22,0.45)" : "1px solid rgba(203,213,225,0.95)",
-          transition: "background 160ms ease, border-color 160ms ease",
-          flexShrink: 0,
-          boxShadow: active ? "0 0 0 3px rgba(249,115,22,0.15)" : "none",
-        }}
-      >
-        <span
-          style={{
-            position: "absolute",
-            top: 3,
-            left: 3,
-            width: 16,
-            height: 16,
-            borderRadius: 999,
-            background: "#fff",
-            boxShadow: "0 2px 6px rgba(0,0,0,0.20)",
-            transition: "transform 160ms cubic-bezier(0.22,1,0.36,1)",
-            transform: active ? "translateX(20px)" : "translateX(0)",
-          }}
-        />
-      </span>
-      <span
-        style={{
-          fontSize: 12.5,
-          fontWeight: 900,
-          color: active ? "#c2410c" : "#94a3b8",
-          transition: "color 160ms ease",
-          minWidth: 48,
-        }}
-      >
-        {active ? onLabel : offLabel}
-      </span>
+    <button type="button" role="switch" aria-checked={Boolean(checked)} aria-label={label} className={`st-switch ${checked ? "is-on" : ""}`} onClick={() => !disabled && onChange(!checked)} disabled={disabled}>
+      <span />
     </button>
   );
 }
 
-function MiniBadge({ children, tone = "gray" }) {
-  const tones = {
-    green: { bg: "#dcfce7", fg: "#166534", border: "rgba(34,197,94,0.25)" },
-    amber: { bg: "#fef3c7", fg: "#92400e", border: "rgba(245,158,11,0.25)" },
-    red:   { bg: "#fee2e2", fg: "#991b1b", border: "rgba(239,68,68,0.25)" },
-    blue:  { bg: "#dbeafe", fg: "#1d4ed8", border: "rgba(37,99,235,0.25)" },
-    gray:  { bg: "#f1f5f9", fg: "#334155", border: "rgba(148,163,184,0.25)" },
-  };
-  const t = tones[tone] || tones.gray;
-
+function Row({ title, desc, children, sub = false }) {
   return (
-    <span
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 6,
-        padding: "6px 12px",
-        borderRadius: 999,
-        fontSize: 12,
-        fontWeight: 900,
-        background: t.bg,
-        color: t.fg,
-        border: `1px solid ${t.border}`,
-        whiteSpace: "nowrap",
-      }}
-    >
-      {children}
-    </span>
-  );
-}
-
-function LoadingCards() {
-  return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: 14 }}>
-      {[1, 2].map((col) => (
-        <div key={col} style={{ display: "grid", gap: 14 }}>
-          {[1, 2].map((c) => (
-            <div key={c} style={loadingCard}>
-              <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 14 }}>
-                <div className="lpShimmer" style={{ width: 42, height: 42, borderRadius: 14 }} />
-                <div style={{ flex: 1, display: "grid", gap: 7 }}>
-                  <div className="lpShimmer" style={{ height: 14, width: "45%", borderRadius: 6 }} />
-                  <div className="lpShimmer" style={{ height: 11, width: "65%", borderRadius: 6 }} />
-                </div>
-              </div>
-              {[1, 2].map((r) => (
-                <div key={r} className="lpShimmer" style={{ height: 58, borderRadius: 14, marginBottom: 4 }} />
-              ))}
-            </div>
-          ))}
-        </div>
-      ))}
+    <div className={`st-row ${sub ? "is-sub" : ""}`}>
+      <div className="st-row-text">
+        <b>{title}</b>
+        {desc ? <small>{desc}</small> : null}
+      </div>
+      <div className="st-row-ctrl">{children}</div>
     </div>
   );
 }
 
 export default function SettingsPage() {
   const { user } = useAuth();
-  const role = String(user?.role || "").toUpperCase();
-  const isAdmin = useMemo(() => role === "ADMIN", [role]);
-  const { currentPlantId, currentPlant } = usePlant();
+  const { currentPlant, currentPlantId } = usePlant();
+  const isAdmin = String(user?.role || "").toUpperCase() === "ADMIN";
 
+  const [tab, setTab] = useState("ajustes");
+  const [original, setOriginal] = useState(null);
+  const [form, setForm] = useState(null);
+  const [scope, setScope] = useState("DEFAULT");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [activeTab, setActiveTab] = useState("ajustes");
 
-  // Historial de cambios
-  const [auditLogs, setAuditLogs] = useState([]);
-  const [auditTotal, setAuditTotal] = useState(0);
-  const [auditPages, setAuditPages] = useState(1);
-  const [auditPage, setAuditPage] = useState(1);
-  const [auditLoading, setAuditLoading] = useState(false);
-  const [auditErr, setAuditErr] = useState("");
-  const [auditModel, setAuditModel] = useState("");
-  const [auditAction, setAuditAction] = useState("");
-  const [auditDateFrom, setAuditDateFrom] = useState("");
-  const [auditDateTo, setAuditDateTo] = useState("");
-  const [expandedRow, setExpandedRow] = useState(null);
-
-  const [original, setOriginal] = useState(null);
-
-  // ===== UI state =====
-  const [executionEvidenceRequired, setExecutionEvidenceRequired] = useState(false);
-  const [requiresPhotoOLP, setRequiresPhotoOLP] = useState(false);
-  const [scope, setScope] = useState("DEFAULT");
-  const [preventNegativeStock, setPreventNegativeStock] = useState(true);
-  const [lowStockWarningEnabled, setLowStockWarningEnabled] = useState(true);
-
-  const [technicianOverloadEnabled, setTechnicianOverloadEnabled] = useState(true);
-  const [predictiveAlertsEnabled, setPredictiveAlertsEnabled] = useState(true);
-  const [aiSummaryEnabled, setAiSummaryEnabled] = useState(true);
-  const [criticalActivityEmailEnabled, setCriticalActivityEmailEnabled] = useState(true);
-  const [conditionReportEmailEnabled, setConditionReportEmailEnabled] = useState(true);
-  const [overdueSummaryEmailEnabled, setOverdueSummaryEmailEnabled] = useState(true);
-  const [monthlyReportEmailEnabled, setMonthlyReportEmailEnabled] = useState(true);
-  const [monthlyTechSummaryEnabled, setMonthlyTechSummaryEnabled] = useState(false);
-
-  // Avanzado
-  const [overloadWindowDays, setOverloadWindowDays] = useState(7);
-  const [overloadOverdueLookbackDays, setOverloadOverdueLookbackDays] = useState(30);
-  const [overloadCapacityPerDay, setOverloadCapacityPerDay] = useState(6);
-  const [overloadWarnRatio, setOverloadWarnRatio] = useState(1.1);
-  const [overloadCriticalRatio, setOverloadCriticalRatio] = useState(1.4);
-
-  const hasChanges = useMemo(() => {
-    if (!original) return false;
-
-    const current = {
-      executionEvidenceRequired: Boolean(executionEvidenceRequired),
-      requiresPhotoOLP: Boolean(requiresPhotoOLP),
-      preventNegativeStock: Boolean(preventNegativeStock),
-      lowStockWarningEnabled: Boolean(lowStockWarningEnabled),
-      technicianOverloadEnabled: Boolean(technicianOverloadEnabled),
-      predictiveAlertsEnabled: Boolean(predictiveAlertsEnabled),
-      aiSummaryEnabled: Boolean(aiSummaryEnabled),
-      criticalActivityEmailEnabled: Boolean(criticalActivityEmailEnabled),
-      conditionReportEmailEnabled: Boolean(conditionReportEmailEnabled),
-      overdueSummaryEmailEnabled: Boolean(overdueSummaryEmailEnabled),
-      monthlyReportEmailEnabled: Boolean(monthlyReportEmailEnabled),
-      monthlyTechSummaryEnabled: Boolean(monthlyTechSummaryEnabled),
-      overloadWindowDays: toInt(overloadWindowDays, 1, 60),
-      overloadOverdueLookbackDays: toInt(overloadOverdueLookbackDays, 1, 365),
-      overloadCapacityPerDay: toInt(overloadCapacityPerDay, 1, 50),
-      overloadWarnRatio: toFloat(overloadWarnRatio, 1.0, 5.0, 2),
-      overloadCriticalRatio: toFloat(overloadCriticalRatio, 1.0, 5.0, 2),
-    };
-
-    const base = {
-      executionEvidenceRequired: Boolean(original.executionEvidenceRequired),
-      requiresPhotoOLP: Boolean(original.requiresPhotoOLP),
-      preventNegativeStock: Boolean(original.preventNegativeStock ?? true),
-      lowStockWarningEnabled: Boolean(original.lowStockWarningEnabled ?? true),
-      technicianOverloadEnabled: Boolean(original.technicianOverloadEnabled ?? true),
-      predictiveAlertsEnabled: Boolean(original.predictiveAlertsEnabled ?? true),
-      aiSummaryEnabled: Boolean(original.aiSummaryEnabled ?? true),
-      criticalActivityEmailEnabled: Boolean(original.criticalActivityEmailEnabled ?? true),
-      conditionReportEmailEnabled: Boolean(original.conditionReportEmailEnabled ?? true),
-      overdueSummaryEmailEnabled: Boolean(original.overdueSummaryEmailEnabled ?? true),
-      monthlyReportEmailEnabled: Boolean(original.monthlyReportEmailEnabled ?? true),
-      monthlyTechSummaryEnabled: Boolean(original.monthlyTechSummaryEnabled ?? false),
-      overloadWindowDays: toInt(original.overloadWindowDays ?? 7, 1, 60),
-      overloadOverdueLookbackDays: toInt(original.overloadOverdueLookbackDays ?? 30, 1, 365),
-      overloadCapacityPerDay: toInt(original.overloadCapacityPerDay ?? 6, 1, 50),
-      overloadWarnRatio: toFloat(original.overloadWarnRatio ?? 1.1, 1.0, 5.0, 2),
-      overloadCriticalRatio: toFloat(original.overloadCriticalRatio ?? 1.4, 1.0, 5.0, 2),
-    };
-
-    return JSON.stringify(current) !== JSON.stringify(base);
-  }, [
-    original, executionEvidenceRequired, requiresPhotoOLP, preventNegativeStock, lowStockWarningEnabled,
-    technicianOverloadEnabled, predictiveAlertsEnabled, aiSummaryEnabled,
-    criticalActivityEmailEnabled, conditionReportEmailEnabled,
-    overdueSummaryEmailEnabled, monthlyReportEmailEnabled, monthlyTechSummaryEnabled,
-    overloadWindowDays, overloadOverdueLookbackDays, overloadCapacityPerDay,
-    overloadWarnRatio, overloadCriticalRatio,
-  ]);
-
-  function hydrate(s) {
-    const ss = s || {};
-    setOriginal(ss);
-
-    setExecutionEvidenceRequired(Boolean(ss.executionEvidenceRequired));
-    setRequiresPhotoOLP(Boolean(ss.requiresPhotoOLP));
-    setScope(ss.scope === "PLANT" ? "PLANT" : "DEFAULT");
-    setPreventNegativeStock(Boolean(ss.preventNegativeStock ?? true));
-    setLowStockWarningEnabled(Boolean(ss.lowStockWarningEnabled ?? true));
-
-    setTechnicianOverloadEnabled(Boolean(ss.technicianOverloadEnabled ?? true));
-    setPredictiveAlertsEnabled(Boolean(ss.predictiveAlertsEnabled ?? true));
-    setAiSummaryEnabled(Boolean(ss.aiSummaryEnabled ?? true));
-    setCriticalActivityEmailEnabled(Boolean(ss.criticalActivityEmailEnabled ?? true));
-    setConditionReportEmailEnabled(Boolean(ss.conditionReportEmailEnabled ?? true));
-    setOverdueSummaryEmailEnabled(Boolean(ss.overdueSummaryEmailEnabled ?? true));
-    setMonthlyReportEmailEnabled(Boolean(ss.monthlyReportEmailEnabled ?? true));
-    setMonthlyTechSummaryEnabled(Boolean(ss.monthlyTechSummaryEnabled ?? false));
-
-    setOverloadWindowDays(toInt(ss.overloadWindowDays ?? 7, 1, 60));
-    setOverloadOverdueLookbackDays(toInt(ss.overloadOverdueLookbackDays ?? 30, 1, 365));
-    setOverloadCapacityPerDay(toInt(ss.overloadCapacityPerDay ?? 6, 1, 50));
-    setOverloadWarnRatio(toFloat(ss.overloadWarnRatio ?? 1.1, 1.0, 5.0, 2));
-    setOverloadCriticalRatio(toFloat(ss.overloadCriticalRatio ?? 1.4, 1.0, 5.0, 2));
-  }
-
-  async function load() {
+  const load = useCallback(async () => {
+    if (!currentPlantId) return;
     setLoading(true);
     setError("");
-    setSuccess("");
     try {
-      const res = await getSettings();
-      const s = res?.settings ?? res;
-      hydrate(s);
+      const r = await getSettings();
+      const s = r?.settings ?? r;
+      setOriginal(pick(s));
+      setForm(pick(s));
+      setScope(r?.scope || s?.scope || "DEFAULT");
     } catch (e) {
-      setError(e?.message || "No se pudo cargar ajustes.");
+      setError(e?.message || "No se pudieron cargar los ajustes");
     } finally {
       setLoading(false);
     }
-  }
-
-  useEffect(() => {
-    if (!currentPlantId) return;
-    load();
   }, [currentPlantId]);
 
-  const loadAuditLog = useCallback(
-    async (page = 1) => {
-      if (!currentPlantId) return;
-      setAuditLoading(true);
-      setAuditErr("");
-      try {
-        const res = await getAuditLog({
-          model: auditModel || undefined,
-          action: auditAction || undefined,
-          dateFrom: auditDateFrom || undefined,
-          dateTo: auditDateTo || undefined,
-          page,
-          limit: 25,
-        });
-        setAuditLogs(Array.isArray(res?.logs) ? res.logs : []);
-        setAuditTotal(Number(res?.total) || 0);
-        setAuditPages(Number(res?.pages) || 1);
-        setAuditPage(page);
-      } catch (e) {
-        setAuditErr(e?.message || "No se pudo cargar el historial.");
-        setAuditLogs([]);
-      } finally {
-        setAuditLoading(false);
-      }
-    },
-    [currentPlantId, auditModel, auditAction, auditDateFrom, auditDateTo]
-  );
-
   useEffect(() => {
-    if (activeTab === "historial" && currentPlantId) {
-      loadAuditLog(1);
+    load();
+  }, [load]);
+
+  const changed = useMemo(() => (form && original ? ALL_KEYS.filter((k) => String(form[k]) !== String(original[k])) : []), [form, original]);
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+
+  async function save() {
+    if (!changed.length) return;
+    if (Number(form.overloadWarnRatio) >= Number(form.overloadCriticalRatio)) {
+      setError("El umbral de aviso debe ser menor que el crítico.");
+      return;
     }
-  }, [activeTab, currentPlantId]);
-
-  function onDiscard() {
-    setError("");
-    setSuccess("");
-    if (!original) return;
-    hydrate(original);
-  }
-
-  async function onSave() {
-    if (!isAdmin) return;
     setSaving(true);
     setError("");
-    setSuccess("");
     try {
-      const warn = toFloat(overloadWarnRatio, 1.0, 5.0, 2);
-      const crit = toFloat(overloadCriticalRatio, 1.0, 5.0, 2);
-      if (warn >= crit) {
-        setSaving(false);
-        setError("El umbral AVISO debe ser menor que CRITICO.");
-        return;
-      }
-      const payload = {
-        executionEvidenceRequired: Boolean(executionEvidenceRequired),
-        requiresPhotoOLP: Boolean(requiresPhotoOLP),
-        preventNegativeStock: Boolean(preventNegativeStock),
-        lowStockWarningEnabled: Boolean(lowStockWarningEnabled),
-        technicianOverloadEnabled: Boolean(technicianOverloadEnabled),
-        predictiveAlertsEnabled: Boolean(predictiveAlertsEnabled),
-        aiSummaryEnabled: Boolean(aiSummaryEnabled),
-        criticalActivityEmailEnabled: Boolean(criticalActivityEmailEnabled),
-        conditionReportEmailEnabled: Boolean(conditionReportEmailEnabled),
-        overdueSummaryEmailEnabled: Boolean(overdueSummaryEmailEnabled),
-        monthlyReportEmailEnabled: Boolean(monthlyReportEmailEnabled),
-        monthlyTechSummaryEnabled: Boolean(monthlyTechSummaryEnabled),
-        overloadWindowDays: toInt(overloadWindowDays, 1, 60),
-        overloadOverdueLookbackDays: toInt(overloadOverdueLookbackDays, 1, 365),
-        overloadCapacityPerDay: toInt(overloadCapacityPerDay, 1, 50),
-        overloadWarnRatio: warn,
-        overloadCriticalRatio: crit,
-      };
-      const res = await updateSettings(payload);
-      const s = res?.settings ?? res;
-      hydrate(s);
-      setSuccess(`Ajustes guardados para ${currentPlant?.name || "esta planta"}. Las demás plantas no cambian.`);
+      const payload = Object.fromEntries(changed.map((k) => [k, typeof original[k] === "number" ? Number(form[k]) : form[k]]));
+      const r = await updateSettings(payload);
+      const s = r?.settings ?? r;
+      setOriginal(pick(s));
+      setForm(pick(s));
+      setScope(r?.scope || "PLANT");
+      toast.success(`Ajustes guardados para ${currentPlant?.name || "esta planta"}`);
     } catch (e) {
-      setError(e?.message || "No se pudo guardar.");
+      setError(e?.message || "No se pudieron guardar los ajustes");
     } finally {
       setSaving(false);
     }
   }
 
+  const readOnly = !isAdmin || saving;
+
   return (
     <MainLayout>
-      <div style={pageWrap}>
-        {/* ── Page header ── */}
-        <div style={header}>
+      <div className="tch lp-fade-in st-page">
+        <header className="tch-head">
           <div>
-            <div style={eyebrow}>
-              <span style={{ width: 18, height: 2, background: "#f97316", borderRadius: 999, flexShrink: 0 }} />
-              AJUSTES · CONFIGURACIÓN
-            </div>
-            <h1 style={titleStyle}>Ajustes</h1>
-            <div style={subtitleStyle}>
-              Configuración de la planta{" "}
-              {currentPlant?.name ? <b>{currentPlant.name}</b> : "actual"}.
-              <br />
-              Mantén la operación simple, clara y controlada.
-            </div>
+            <div className="tch-kicker">Ajustes{currentPlant?.name ? ` · ${currentPlant.name}` : ""}</div>
+            <h1 className="tch-title">Ajustes de la planta</h1>
+            <div className="tch-sub">Reglas de ejecución, inventario, avisos y recordatorios. Solo afectan a esta planta.</div>
           </div>
-
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <button onClick={load} disabled={saving || loading} style={btnGhostLocal} type="button">
-              <span style={btnInline}>
-                <Icon name="refresh" />
-                Recargar
-              </span>
+          <div className="tch-head-actions">
+            <span className={`st-scope ${scope === "PLANT" ? "is-plant" : ""}`}>
+              <Icon name={scope === "PLANT" ? "checkCircle" : "info"} size="sm" />
+              {scope === "PLANT" ? "Ajustes propios de esta planta" : "Usando la configuración general"}
+            </span>
+            <button type="button" className="tch-btn tch-btn-ghost" onClick={load} disabled={loading}>
+              <Icon name="refresh" size="sm" /> Recargar
             </button>
           </div>
+        </header>
+
+        <div className="tch-tabs" role="group" aria-label="Sección">
+          <button type="button" className="tch-tab" aria-pressed={tab === "ajustes"} onClick={() => setTab("ajustes")}>
+            Ajustes
+          </button>
+          <button type="button" className="tch-tab" aria-pressed={tab === "historial"} onClick={() => setTab("historial")}>
+            Historial de cambios
+          </button>
         </div>
 
-        {/* ── Meta badges ── */}
-        <div style={topInfoRow}>
-          <MiniBadge tone="blue">
-            <Icon name="pin" />
-            Planta: {currentPlant?.name || "Actual"}
-          </MiniBadge>
-          <MiniBadge tone={isAdmin ? "green" : "amber"}>
-            <Icon name="user" />
-            {isAdmin ? "Modo edición habilitado" : "Solo lectura"}
-          </MiniBadge>
-          <MiniBadge tone={scope === "PLANT" ? "green" : "gray"}>
-            <Icon name="settings" />
-            {scope === "PLANT" ? "Ajustes propios de esta planta" : "Usa la configuración general (al guardar quedan propios de esta planta)"}
-          </MiniBadge>
-        </div>
-
-        {/* ── Tabs ── */}
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {[
-            { id: "ajustes", label: "Ajustes", icon: "settings" },
-            { id: "historial", label: "Historial de cambios", icon: "list" },
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setActiveTab(t.id)}
-              style={{
-                ...btnGhostLocal,
-                ...(activeTab === t.id
-                  ? { background: "#0f172a", color: "#fff", border: "1px solid #0f172a" }
-                  : {}),
-              }}
-            >
-              <span style={btnInline}>
-                <Icon name={t.icon} />
-                {t.label}
-              </span>
-            </button>
-          ))}
-        </div>
-
-        {activeTab === "ajustes" && loading && <LoadingCards />}
-        {activeTab === "ajustes" && !loading && (
+        {tab === "historial" ? (
+          <AuditTab plantId={currentPlantId} />
+        ) : loading || !form ? (
+          <div className="st-empty">{error || "Cargando ajustes…"}</div>
+        ) : (
           <>
-            {error ? (
-              <div style={errorBox}>
-                <Icon name="warn" size="sm" />
-                {error}
-              </div>
-            ) : null}
-            {success ? (
-              <div style={successBox}>
-                <Icon name="check" size="sm" />
-                {success}
-              </div>
-            ) : null}
+            {error ? <div className="st-error">{error}</div> : null}
 
-            <div style={grid}>
-              {/* ── Left column ── */}
-              <div style={gridCol}>
-                <Card
-                  title="Ejecución"
-                  subtitle="Reglas al momento de completar actividades."
-                  icon="check"
-                  accent="#16a34a"
-                >
-                  <RowItem
-                    title="Evidencia obligatoria"
-                    description="Solicita foto o nota al completar una actividad o una ruta de orden preventiva."
-                    right={
-                      <Toggle
-                        checked={executionEvidenceRequired}
-                        onChange={setExecutionEvidenceRequired}
-                        disabled={!isAdmin || saving}
-                      />
-                    }
-                  />
-                  <RowItem
-                    title="Foto en órdenes preventivas (OLP)"
-                    description="Las nuevas órdenes OLP piden foto de evidencia en cada ruta (se puede cambiar en cada orden)."
-                    right={
-                      <Toggle
-                        checked={requiresPhotoOLP}
-                        onChange={setRequiresPhotoOLP}
-                        disabled={!isAdmin || saving}
-                      />
-                    }
-                  />
-                </Card>
+            <ReminderCard form={form} set={set} readOnly={readOnly} dirty={REMINDER_KEYS.some((k) => changed.includes(k))} />
 
-                <Card
-                  title="Inventario"
-                  subtitle="Control básico de stock para operación segura."
-                  icon="drop"
-                  accent="#2563eb"
-                >
-                  <RowItem
-                    title="Evitar stock negativo"
-                    description="Bloquea descuentos que dejen el inventario por debajo de 0."
-                    right={
-                      <Toggle
-                        checked={preventNegativeStock}
-                        onChange={setPreventNegativeStock}
-                        disabled={!isAdmin || saving}
-                      />
-                    }
-                  />
-                  <RowItem
-                    title="Alertas de bajo stock"
-                    description="Activa avisos cuando un lubricante cae por debajo del mínimo."
-                    right={
-                      <Toggle
-                        checked={lowStockWarningEnabled}
-                        onChange={setLowStockWarningEnabled}
-                        disabled={!isAdmin || saving}
-                      />
-                    }
-                  />
-                </Card>
-              </div>
-
-              {/* ── Right column ── */}
-              <div style={gridCol}>
-                <Card
-                  title="Alertas e inteligencia"
-                  subtitle="Activa solo lo que hoy sí aporta valor a LubriPlan."
-                  icon="warn"
-                  accent="#d97706"
-                >
-                  <RowItem
-                    title="Sobrecarga de técnicos"
-                    description="Muestra señales cuando la carga operativa es alta."
-                    right={
-                      <Toggle
-                        checked={technicianOverloadEnabled}
-                        onChange={setTechnicianOverloadEnabled}
-                        disabled={!isAdmin || saving}
-                      />
-                    }
-                  />
-                  <RowItem
-                    title="Alertas predictivas"
-                    description="Activa days-to-empty, reincidencia y consumo anómalo."
-                    right={
-                      <Toggle
-                        checked={predictiveAlertsEnabled}
-                        onChange={setPredictiveAlertsEnabled}
-                        disabled={!isAdmin || saving}
-                      />
-                    }
-                  />
-                  <RowItem
-                    title="Resumen inteligente IA"
-                    description="Permite generar resúmenes ejecutivos del dashboard y reporte mensual."
-                    right={
-                      <Toggle
-                        checked={aiSummaryEnabled}
-                        onChange={setAiSummaryEnabled}
-                        disabled={!isAdmin || saving}
-                      />
-                    }
-                  />
-                </Card>
-
-                <Card
-                  title="Correos automáticos"
-                  subtitle="Controla qué avisos y reportes automáticos se envían por correo."
-                  icon="alert"
-                  accent="#f97316"
-                >
-                  <RowItem
-                    title="Actividad con condición crítica"
-                    description="Envía correo cuando una actividad ejecutada se marca como crítica."
-                    right={
-                      <Toggle
-                        checked={criticalActivityEmailEnabled}
-                        onChange={setCriticalActivityEmailEnabled}
-                        disabled={!isAdmin || saving}
-                      />
-                    }
-                  />
-                  <RowItem
-                    title="Reporte de condición"
-                    description="Envía correo cuando se reporta una condición relevante del equipo."
-                    right={
-                      <Toggle
-                        checked={conditionReportEmailEnabled}
-                        onChange={setConditionReportEmailEnabled}
-                        disabled={!isAdmin || saving}
-                      />
-                    }
-                  />
-                  <RowItem
-                    title="Pendientes vencidas"
-                    description="Envía el resumen automático de actividades vencidas de la planta."
-                    right={
-                      <Toggle
-                        checked={overdueSummaryEmailEnabled}
-                        onChange={setOverdueSummaryEmailEnabled}
-                        disabled={!isAdmin || saving}
-                      />
-                    }
-                  />
-                  <RowItem
-                    title="Reporte mensual"
-                    description="Permite el envío automático del reporte ejecutivo mensual."
-                    right={
-                      <Toggle
-                        checked={monthlyReportEmailEnabled}
-                        onChange={setMonthlyReportEmailEnabled}
-                        disabled={!isAdmin || saving}
-                      />
-                    }
-                  />
-                  <RowItem
-                    title="Resumen mensual a técnicos"
-                    description="El último día de cada mes los técnicos reciben una notificación con su cumplimiento y un mensaje según su desempeño."
-                    right={
-                      <Toggle
-                        checked={monthlyTechSummaryEnabled}
-                        onChange={setMonthlyTechSummaryEnabled}
-                        disabled={!isAdmin || saving}
-                      />
-                    }
-                  />
-                </Card>
-
-                <Card
-                  title="Configuración avanzada"
-                  subtitle="Solo para ADMIN. Ajusta la lógica fina de sobrecarga."
-                  icon="tool"
-                  accent="#475569"
-                  right={
-                    <button type="button" onClick={() => setShowAdvanced((v) => !v)} style={btnCollapse}>
-                      <span style={btnInline}>
-                        <Icon name={showAdvanced ? "up" : "down"} />
-                        {showAdvanced ? "Ocultar" : "Mostrar"}
-                      </span>
-                    </button>
-                  }
-                >
-                  <div style={advancedNote}>
-                    Recomendado para la mayoría de plantas: dejar esta sección con valores por
-                    defecto y trabajar solo con los switches superiores.
-                  </div>
-
-                  {showAdvanced ? (
-                    <div style={advancedGrid}>
-                      <Field label="Ventana (días)" hint="Días hacia adelante para estimar carga futura.">
-                        <Input
-                          value={overloadWindowDays}
-                          onChange={(e) => setOverloadWindowDays(toInt(e.target.value, 1, 60))}
-                          disabled={!isAdmin || saving}
-                          min={1} max={60} step={1}
-                        />
-                      </Field>
-                      <Field label="Historial de vencidas (días)" hint="Cuántos días hacia atrás considerar actividades vencidas.">
-                        <Input
-                          value={overloadOverdueLookbackDays}
-                          onChange={(e) => setOverloadOverdueLookbackDays(toInt(e.target.value, 1, 365))}
-                          disabled={!isAdmin || saving}
-                          min={1} max={365} step={1}
-                        />
-                      </Field>
-                      <Field label="Capacidad por día" hint="Máximo recomendado de actividades por técnico por día.">
-                        <Input
-                          value={overloadCapacityPerDay}
-                          onChange={(e) => setOverloadCapacityPerDay(toInt(e.target.value, 1, 50))}
-                          disabled={!isAdmin || saving}
-                          min={1} max={50} step={1}
-                        />
-                      </Field>
-                      <Field label="Umbral AVISO" hint="Ej. 1.10">
-                        <Input
-                          value={overloadWarnRatio}
-                          onChange={(e) => setOverloadWarnRatio(toFloat(e.target.value, 1.0, 5.0, 2))}
-                          disabled={!isAdmin || saving}
-                          step={0.01} min={1.0} max={5.0}
-                        />
-                      </Field>
-                      <Field label="Umbral CRÍTICO" hint="Ej. 1.40">
-                        <Input
-                          value={overloadCriticalRatio}
-                          onChange={(e) => setOverloadCriticalRatio(toFloat(e.target.value, 1.0, 5.0, 2))}
-                          disabled={!isAdmin || saving}
-                          step={0.01} min={1.0} max={5.0}
-                        />
-                      </Field>
-                    </div>
-                  ) : null}
-                </Card>
-              </div>
-            </div>
-
-            {!isAdmin ? (
-              <div style={readOnlyBox}>
-                <Icon name="warn" size="sm" />
-                Solo un usuario con rol <b>ADMIN</b> puede modificar los ajustes.
-              </div>
-            ) : null}
-
-            {/* ── Sticky footer ── */}
-            <div
-              style={{
-                ...stickyFooter,
-                borderLeft: hasChanges
-                  ? "4px solid rgba(249,115,22,0.75)"
-                  : "4px solid rgba(226,232,240,0.95)",
-                background: hasChanges
-                  ? "linear-gradient(135deg, rgba(255,247,237,0.97) 0%, rgba(255,255,255,0.97) 100%)"
-                  : "rgba(255,255,255,0.97)",
-              }}
-            >
-              <div style={stickyLeft}>
-                {hasChanges ? (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                    <span style={{ width: 8, height: 8, borderRadius: 999, background: "#f97316", flexShrink: 0 }} />
-                    <b style={{ color: "#f97316" }}>Cambios pendientes</b>
-                    <span style={{ color: "#64748b" }}>· Guarda para aplicar en la planta actual.</span>
-                  </span>
-                ) : (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8, color: "#94a3b8" }}>
-                    <span style={{ width: 8, height: 8, borderRadius: 999, background: "#94a3b8", flexShrink: 0 }} />
-                    Sin cambios pendientes.
-                  </span>
-                )}
-              </div>
-
-              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                <button
-                  onClick={onDiscard}
-                  disabled={!hasChanges || saving}
-                  style={{ ...btnGhostLocal, opacity: !hasChanges || saving ? 0.5 : 1 }}
-                  type="button"
-                >
-                  Descartar
-                </button>
-                <button
-                  onClick={onSave}
-                  disabled={!isAdmin || saving || !hasChanges}
-                  style={{ ...btnPrimaryLocal, opacity: !isAdmin || saving || !hasChanges ? 0.5 : 1 }}
-                  type="button"
-                  title={!isAdmin ? "Solo ADMIN puede guardar" : "Guardar ajustes"}
-                >
-                  {saving ? (
-                    <span style={btnInline}>
-                      <Icon name="refresh" />
-                      Guardando…
+            <div className="st-grid">
+              {SECTIONS.map((sec) => (
+                <section key={sec.id} className="st-card">
+                  <header className="st-card-head">
+                    <span className={`st-card-icon ${sec.tone}`}>
+                      <Icon name={sec.icon} size="sm" />
                     </span>
-                  ) : (
-                    "Guardar cambios"
-                  )}
-                </button>
-              </div>
-            </div>
-          </>
-        )}
-
-        {/* ── Historial de cambios ── */}
-        {activeTab === "historial" && (
-          <div style={{ display: "grid", gap: 14 }}>
-            {/* Filters */}
-            <div
-              style={{
-                display: "flex",
-                gap: 10,
-                flexWrap: "wrap",
-                alignItems: "flex-end",
-                padding: "14px 16px",
-                borderRadius: 16,
-                border: "1px solid rgba(226,232,240,0.9)",
-                background: "rgba(248,250,252,0.95)",
-                boxShadow: "0 4px 10px rgba(2,6,23,0.04)",
-              }}
-            >
-              <div style={{ display: "grid", gap: 4 }}>
-                <span style={{ fontSize: 12, fontWeight: 950, color: "#64748b" }}>Modelo</span>
-                <select
-                  value={auditModel}
-                  onChange={(e) => setAuditModel(e.target.value)}
-                  style={auditSelect}
-                >
-                  <option value="">Todos</option>
-                  {["User","Technician","Equipment","Route","Lubricant","Execution","PurchaseOrder","OilSample","AppSettings","WebhookEndpoint"].map((m) => (
-                    <option key={m} value={m}>{m}</option>
+                    <div>
+                      <h2>{sec.title}</h2>
+                      <p>{sec.sub}</p>
+                    </div>
+                  </header>
+                  {sec.rows.map((r) => (
+                    <Row key={r.key} title={r.title} desc={r.desc}>
+                      <Switch checked={form[r.key]} onChange={(v) => set(r.key, v)} disabled={readOnly} label={r.title} />
+                    </Row>
                   ))}
-                </select>
-              </div>
-              <div style={{ display: "grid", gap: 4 }}>
-                <span style={{ fontSize: 12, fontWeight: 950, color: "#64748b" }}>Acción</span>
-                <select
-                  value={auditAction}
-                  onChange={(e) => setAuditAction(e.target.value)}
-                  style={auditSelect}
-                >
-                  <option value="">Todas</option>
-                  <option value="CREATE">CREATE</option>
-                  <option value="UPDATE">UPDATE</option>
-                  <option value="DELETE">DELETE</option>
-                </select>
-              </div>
-              <div style={{ display: "grid", gap: 4 }}>
-                <span style={{ fontSize: 12, fontWeight: 950, color: "#64748b" }}>Desde</span>
-                <input
-                  type="date"
-                  value={auditDateFrom}
-                  onChange={(e) => setAuditDateFrom(e.target.value)}
-                  style={auditInput}
-                />
-              </div>
-              <div style={{ display: "grid", gap: 4 }}>
-                <span style={{ fontSize: 12, fontWeight: 950, color: "#64748b" }}>Hasta</span>
-                <input
-                  type="date"
-                  value={auditDateTo}
-                  onChange={(e) => setAuditDateTo(e.target.value)}
-                  style={auditInput}
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => loadAuditLog(1)}
-                disabled={auditLoading}
-                style={btnPrimaryLocal}
-              >
-                <span style={btnInline}>
-                  <Icon name="refresh" />
-                  {auditLoading ? "Buscando..." : "Buscar"}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuditModel("");
-                  setAuditAction("");
-                  setAuditDateFrom("");
-                  setAuditDateTo("");
-                }}
-                style={btnGhostLocal}
-              >
-                Limpiar
-              </button>
+                </section>
+              ))}
             </div>
 
-            {auditErr ? (
-              <div style={errorBox}>
-                <Icon name="warn" size="sm" />
-                {auditErr}
-              </div>
-            ) : null}
-
-            <div
-              style={{
-                borderRadius: 18,
-                border: "1px solid rgba(226,232,240,0.9)",
-                borderTop: "4px solid #475569",
-                background: "rgba(255,255,255,0.99)",
-                boxShadow: "0 10px 26px rgba(2,6,23,0.06)",
-                overflow: "hidden",
-              }}
-            >
-              <div style={{ padding: "14px 16px", borderBottom: "1px solid rgba(226,232,240,0.9)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div>
-                  <div style={{ fontWeight: 950, fontSize: 15, color: "#0f172a" }}>Historial de cambios</div>
-                  <div style={{ fontSize: 12, color: "#64748b", fontWeight: 800, marginTop: 2 }}>
-                    {auditTotal} {auditTotal === 1 ? "registro" : "registros"} · Página {auditPage} de {auditPages}
-                  </div>
-                </div>
-                {auditLoading ? (
-                  <span style={{ fontSize: 12, color: "#64748b", fontWeight: 900 }}>Cargando...</span>
-                ) : null}
-              </div>
-
-              {auditLogs.length === 0 && !auditLoading ? (
-                <div style={{ padding: "24px 16px", textAlign: "center", color: "#94a3b8", fontWeight: 900 }}>
-                  Sin registros con los filtros actuales.
-                </div>
-              ) : (
-                <div style={{ overflowX: "auto" }}>
-                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
-                    <thead>
-                      <tr style={{ background: "rgba(248,250,252,0.95)" }}>
-                        {["Fecha", "Usuario", "Modelo", "Acción", "Registro", "Cambios"].map((h) => (
-                          <th key={h} style={auditTh}>{h}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {auditLogs.map((log) => {
-                        const changes = log.changes;
-                        const hasChanges = changes && Object.keys(changes).length > 0;
-                        const isExpanded = expandedRow === log.id;
-                        const actionTone = log.action === "CREATE" ? "green" : log.action === "DELETE" ? "red" : "blue";
-                        const actionColors = {
-                          green: { bg: "#dcfce7", fg: "#166534" },
-                          red:   { bg: "#fee2e2", fg: "#991b1b" },
-                          blue:  { bg: "#dbeafe", fg: "#1d4ed8" },
-                        };
-                        const ac = actionColors[actionTone];
-
-                        return (
-                          <Fragment key={log.id}>
-                            <tr style={{ borderTop: "1px solid rgba(226,232,240,0.75)" }}>
-                              <td style={auditTd}>
-                                {log.createdAt
-                                  ? new Date(log.createdAt).toLocaleString("es-MX", { dateStyle: "short", timeStyle: "short" })
-                                  : "?"}
-                              </td>
-                              <td style={auditTd}>
-                                <div style={{ fontWeight: 950, color: "#0f172a", fontSize: 13 }}>
-                                  {log.user?.name || log.userEmail || "—"}
-                                </div>
-                                {log.user?.name && log.userEmail ? (
-                                  <div style={{ fontSize: 11, color: "#94a3b8" }}>{log.userEmail}</div>
-                                ) : null}
-                              </td>
-                              <td style={auditTd}>
-                                <span style={{ fontWeight: 950, color: "#334155" }}>{log.model || "—"}</span>
-                              </td>
-                              <td style={auditTd}>
-                                <span style={{
-                                  display: "inline-block",
-                                  padding: "3px 10px",
-                                  borderRadius: 999,
-                                  fontSize: 11,
-                                  fontWeight: 950,
-                                  background: ac.bg,
-                                  color: ac.fg,
-                                }}>
-                                  {log.action || "—"}
-                                </span>
-                              </td>
-                              <td style={auditTd}>
-                                <span style={{ fontFamily: "monospace", fontSize: 12, color: "#475569" }}>
-                                  {log.recordId || "—"}
-                                </span>
-                              </td>
-                              <td style={auditTd}>
-                                {hasChanges ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => setExpandedRow(isExpanded ? null : log.id)}
-                                    style={{ ...btnGhostLocal, padding: "5px 10px", fontSize: 12 }}
-                                  >
-                                    {isExpanded ? "Ocultar" : "Ver"}
-                                  </button>
-                                ) : (
-                                  <span style={{ color: "#cbd5e1", fontSize: 12 }}>—</span>
-                                )}
-                              </td>
-                            </tr>
-                            {isExpanded && hasChanges ? (
-                              <tr style={{ background: "rgba(248,250,252,0.95)" }}>
-                                <td colSpan={6} style={{ padding: "12px 16px" }}>
-                                  <div style={{
-                                    fontFamily: "monospace",
-                                    fontSize: 12,
-                                    color: "#334155",
-                                    background: "#f8fafc",
-                                    borderRadius: 10,
-                                    padding: "10px 14px",
-                                    whiteSpace: "pre-wrap",
-                                    wordBreak: "break-all",
-                                    maxHeight: 260,
-                                    overflowY: "auto",
-                                    boxShadow: "inset 0 0 0 1px rgba(226,232,240,0.9)",
-                                  }}>
-                                    {JSON.stringify(changes, null, 2)}
-                                  </div>
-                                </td>
-                              </tr>
-                            ) : null}
-                          </Fragment>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {/* Pagination */}
-              {auditPages > 1 ? (
-                <div style={{ display: "flex", justifyContent: "center", gap: 8, padding: "12px 16px", borderTop: "1px solid rgba(226,232,240,0.9)" }}>
-                  <button
-                    type="button"
-                    disabled={auditPage <= 1 || auditLoading}
-                    onClick={() => loadAuditLog(auditPage - 1)}
-                    style={{ ...btnGhostLocal, opacity: auditPage <= 1 ? 0.4 : 1 }}
-                  >
-                    ← Anterior
-                  </button>
-                  <span style={{ display: "flex", alignItems: "center", fontSize: 13, fontWeight: 900, color: "#475569" }}>
-                    {auditPage} / {auditPages}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={auditPage >= auditPages || auditLoading}
-                    onClick={() => loadAuditLog(auditPage + 1)}
-                    style={{ ...btnGhostLocal, opacity: auditPage >= auditPages ? 0.4 : 1 }}
-                  >
-                    Siguiente →
-                  </button>
+            <section className="st-card">
+              <button type="button" className="st-adv-toggle" onClick={() => setShowAdvanced((v) => !v)} aria-expanded={showAdvanced}>
+                <span className="st-card-icon">
+                  <Icon name="settings" size="sm" />
+                </span>
+                <span>
+                  <b>Configuración avanzada de sobrecarga</b>
+                  <small>Para la mayoría de las plantas conviene dejar los valores por defecto.</small>
+                </span>
+                <Icon name={showAdvanced ? "chevronDown" : "chevRight"} size="sm" />
+              </button>
+              {showAdvanced ? (
+                <div className="st-adv">
+                  {ADVANCED.map((a) => (
+                    <label key={a.key} className="st-field">
+                      <span>{a.title}</span>
+                      <input type="number" min={a.min} max={a.max} step={a.step} value={form[a.key] ?? ""} onChange={(e) => set(a.key, e.target.value)} disabled={readOnly} />
+                    </label>
+                  ))}
                 </div>
               ) : null}
+            </section>
+
+            <div className={`st-savebar ${changed.length ? "is-dirty" : ""}`}>
+              <span>
+                {changed.length
+                  ? `${changed.length} cambio${changed.length === 1 ? "" : "s"} sin guardar: ${changed.map((k) => LABELS[k] || k).slice(0, 3).join(", ")}${changed.length > 3 ? "…" : ""}`
+                  : "Sin cambios pendientes."}
+              </span>
+              <button type="button" className="tch-btn tch-btn-ghost" onClick={() => setForm(original)} disabled={!changed.length || saving}>
+                Descartar
+              </button>
+              <button type="button" className="tch-btn tch-btn-primary" onClick={save} disabled={!changed.length || readOnly}>
+                <Icon name="check" size="sm" /> {saving ? "Guardando…" : "Guardar cambios"}
+              </button>
             </div>
-          </div>
+          </>
         )}
       </div>
     </MainLayout>
   );
 }
 
-/* =========================
-   STYLES
-========================= */
+function ReminderCard({ form, set, readOnly, dirty }) {
+  const [preview, setPreview] = useState(null);
+  const [loadingPrev, setLoadingPrev] = useState(true);
+  const [sending, setSending] = useState(false);
+  const on = Boolean(form.overdueReminderEnabled);
 
-const pageWrap = {
-  paddingTop: 6,
-  display: "grid",
-  gap: 14,
-  color: "#0f172a",
-};
+  const loadPreview = useCallback(async () => {
+    setLoadingPrev(true);
+    try {
+      const r = await getOverdueReminderPreview();
+      setPreview(r?.preview || null);
+    } catch {
+      setPreview(null);
+    } finally {
+      setLoadingPrev(false);
+    }
+  }, []);
 
-const header = {
-  display: "flex",
-  alignItems: "flex-start",
-  justifyContent: "space-between",
-  gap: 12,
-  flexWrap: "wrap",
-  padding: "18px 20px",
-  borderRadius: 20,
-  borderTop: "4px solid #0f172a",
-  borderRight: "1px solid rgba(226,232,240,0.9)",
-  borderBottom: "1px solid rgba(226,232,240,0.9)",
-  borderLeft: "4px solid rgba(249,115,22,0.55)",
-  background: "linear-gradient(135deg, rgba(255,255,255,0.98) 0%, rgba(248,250,252,0.94) 52%, rgba(255,247,237,0.55) 100%)",
-  boxShadow: "0 18px 36px rgba(2,6,23,0.07)",
-};
+  useEffect(() => {
+    loadPreview();
+  }, [loadPreview]);
 
-const eyebrow = {
-  display: "flex",
-  alignItems: "center",
-  gap: 8,
-  fontSize: 11,
-  fontWeight: 950,
-  color: "#64748b",
-  letterSpacing: 1.2,
-};
+  async function sendNow() {
+    if (!window.confirm("Se enviará ahora el recordatorio de atrasadas de hoy a los destinatarios configurados (aunque ya se haya enviado). ¿Continuar?")) return;
+    setSending(true);
+    try {
+      const r = await sendOverdueReminderNow();
+      if (!r.overdue) toast.success("No hay actividades atrasadas: no se envió nada");
+      else toast.success(`Recordatorio enviado: ${r.sent} aviso${r.sent === 1 ? "" : "s"} en la campana`);
+    } catch (e) {
+      toast.error(e?.message || "No se pudo enviar");
+    } finally {
+      setSending(false);
+    }
+  }
 
-const titleStyle = {
-  margin: "6px 0 0 0",
-  fontSize: 30,
-  fontWeight: 950,
-  color: "#0f172a",
-  lineHeight: 1.05,
-};
+  const p = preview;
+  return (
+    <section className={`st-card st-reminder ${on ? "is-on" : ""}`}>
+      <header className="st-card-head">
+        <span className="st-card-icon is-red">
+          <Icon name="clock" size="sm" />
+        </span>
+        <div>
+          <h2>Recordatorio diario de atrasadas</h2>
+          <p>Cada día, a la hora que elijas, avisa en la campana qué actividades siguen atrasadas. Opcional por planta.</p>
+        </div>
+        <Switch checked={on} onChange={(v) => set("overdueReminderEnabled", v)} disabled={readOnly} label="Recordatorio diario de atrasadas" />
+      </header>
 
-const subtitleStyle = {
-  marginTop: 8,
-  color: "#64748b",
-  fontWeight: 800,
-  lineHeight: 1.45,
-  fontSize: 14,
-};
+      <div className={`st-reminder-body ${on ? "" : "is-off"}`}>
+        <div className="st-reminder-cfg">
+          <Row title="Hora del recordatorio" desc="Hora local de la planta. Se envía una vez al día, a partir de esa hora.">
+            <select className="st-select" value={form.overdueReminderHour ?? 7} onChange={(e) => set("overdueReminderHour", Number(e.target.value))} disabled={readOnly || !on}>
+              {HOURS.map((h) => (
+                <option key={h} value={h}>
+                  {fmtHour(h)}
+                </option>
+              ))}
+            </select>
+          </Row>
+          <div className="st-subtitle">¿Quién lo recibe?</div>
+          <Row sub title="Técnicos" desc="Cada técnico recibe solo sus atrasadas, con las más atrasadas primero.">
+            <Switch checked={form.overdueReminderTechnicians} onChange={(v) => set("overdueReminderTechnicians", v)} disabled={readOnly || !on} label="Técnicos" />
+          </Row>
+          <Row sub title="Supervisores y administradores" desc="Resumen de la planta: total, en equipo crítico y sin técnico.">
+            <Switch checked={form.overdueReminderManagers} onChange={(v) => set("overdueReminderManagers", v)} disabled={readOnly || !on} label="Supervisores y administradores" />
+          </Row>
+          <Row sub title="Correo a supervisores y administradores" desc="Además de la campana, un correo con las 10 más atrasadas.">
+            <Switch checked={form.overdueSummaryEmailEnabled} onChange={(v) => set("overdueSummaryEmailEnabled", v)} disabled={readOnly || !on} label="Correo diario" />
+          </Row>
+          <Row sub title="No enviar sábado ni domingo" desc="Útil si la planta no trabaja fines de semana.">
+            <Switch checked={form.overdueReminderSkipWeekends} onChange={(v) => set("overdueReminderSkipWeekends", v)} disabled={readOnly || !on} label="Sin fines de semana" />
+          </Row>
+        </div>
 
-const topInfoRow = {
-  display: "flex",
-  gap: 10,
-  flexWrap: "wrap",
-  marginBottom: 4,
-};
+        <aside className="st-preview">
+          <div className="st-preview-head">
+            <b>Lo que saldría hoy</b>
+            <button type="button" className="st-link" onClick={loadPreview} disabled={loadingPrev}>
+              <Icon name="refresh" size="sm" /> Actualizar
+            </button>
+          </div>
+          {dirty ? <div className="st-note">Tienes cambios sin guardar; la vista previa usa los ajustes guardados.</div> : null}
+          {loadingPrev ? (
+            <div className="st-muted">Calculando…</div>
+          ) : !p ? (
+            <div className="st-muted">No se pudo calcular la vista previa.</div>
+          ) : !p.overdue ? (
+            <div className="st-ok">
+              <Icon name="checkCircle" size="sm" /> Hoy no hay actividades atrasadas: no se enviaría nada.
+            </div>
+          ) : (
+            <>
+              <div className="st-preview-kpis">
+                <span>
+                  <b>{p.overdue}</b> atrasadas
+                </span>
+                <span className={p.critical ? "is-red" : ""}>
+                  <b>{p.critical}</b> en equipo crítico
+                </span>
+                <span className={p.unassigned ? "is-amber" : ""}>
+                  <b>{p.unassigned}</b> sin técnico
+                </span>
+              </div>
+              <div className="st-preview-to">
+                Para: <b>{p.recipients.technicians}</b> técnico{p.recipients.technicians === 1 ? "" : "s"} · <b>{p.recipients.managers}</b> supervisor/admin
+                {p.recipients.email ? " · correo" : ""}
+                {!p.enabled ? " (recordatorio apagado)" : ` · a las ${fmtHour(p.hour)}`}
+              </div>
+              {p.managerMessage ? <div className="st-preview-msg">“{p.managerMessage}”</div> : null}
+              <ul className="st-preview-list">
+                {p.top.map((i, ix) => (
+                  <li key={ix}>
+                    <span>
+                      {i.name}
+                      {i.code ? ` (${i.code})` : ""}
+                      {i.critical ? <em>crítico</em> : null}
+                    </span>
+                    <b>{i.daysLate} d</b>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          <button type="button" className="tch-btn tch-btn-ghost st-send" onClick={sendNow} disabled={sending || readOnly || !p?.overdue}>
+            <Icon name="bell" size="sm" /> {sending ? "Enviando…" : "Enviar ahora"}
+          </button>
+        </aside>
+      </div>
+    </section>
+  );
+}
 
-const grid = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))",
-  gap: 14,
-};
+function AuditTab({ plantId }) {
+  const [filters, setFilters] = useState({ model: "", action: "", dateFrom: "", dateTo: "" });
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState({ logs: [], total: 0, pages: 1 });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState(null);
 
-const gridCol = {
-  display: "grid",
-  gap: 14,
-  alignItems: "start",
-};
+  const load = useCallback(async () => {
+    if (!plantId) return;
+    setLoading(true);
+    setError("");
+    try {
+      const r = await getAuditLog({ ...filters, model: filters.model || undefined, action: filters.action || undefined, dateFrom: filters.dateFrom || undefined, dateTo: filters.dateTo || undefined, page, limit: 25 });
+      setData({ logs: r?.logs || [], total: r?.total || 0, pages: r?.pages || 1 });
+    } catch (e) {
+      setError(e?.message || "No se pudo cargar el historial");
+    } finally {
+      setLoading(false);
+    }
+  }, [plantId, filters, page]);
 
-const card = {
-  borderRadius: 18,
-  padding: 18,
-  background: "linear-gradient(180deg, rgba(255,255,255,0.99) 0%, rgba(248,250,252,0.95) 100%)",
-  borderRight: "1px solid rgba(226,232,240,0.9)",
-  borderBottom: "1px solid rgba(226,232,240,0.9)",
-  borderLeft: "1px solid rgba(226,232,240,0.9)",
-  boxShadow: "0 10px 26px rgba(2,6,23,0.06)",
-};
+  useEffect(() => {
+    load();
+  }, [load]);
 
-const cardHeader = {
-  display: "flex",
-  justifyContent: "space-between",
-  gap: 12,
-  flexWrap: "wrap",
-  alignItems: "flex-start",
-};
+  const setF = (k, v) => {
+    setPage(1);
+    setFilters((f) => ({ ...f, [k]: v }));
+  };
 
-const cardIconBox = {
-  width: 42,
-  height: 42,
-  borderRadius: 14,
-  display: "grid",
-  placeItems: "center",
-  flexShrink: 0,
-};
+  return (
+    <section className="st-card">
+      <div className="st-filters">
+        <label className="st-field">
+          <span>Qué</span>
+          <select value={filters.model} onChange={(e) => setF("model", e.target.value)}>
+            <option value="">Todo</option>
+            {MODELS.map((m) => (
+              <option key={m} value={m}>
+                {MODEL_LABEL[m] || m}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="st-field">
+          <span>Acción</span>
+          <select value={filters.action} onChange={(e) => setF("action", e.target.value)}>
+            <option value="">Todas</option>
+            {Object.entries(ACTION_LABEL).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="st-field">
+          <span>Desde</span>
+          <input type="date" value={filters.dateFrom} onChange={(e) => setF("dateFrom", e.target.value)} />
+        </label>
+        <label className="st-field">
+          <span>Hasta</span>
+          <input type="date" value={filters.dateTo} onChange={(e) => setF("dateTo", e.target.value)} />
+        </label>
+        <span className="st-muted st-count">{data.total} registro{data.total === 1 ? "" : "s"}</span>
+      </div>
 
-const cardTitle = {
-  fontSize: 16,
-  fontWeight: 950,
-  color: "#0f172a",
-  lineHeight: 1.2,
-};
+      {error ? <div className="st-error">{error}</div> : null}
+      {loading && !data.logs.length ? (
+        <div className="st-empty">Cargando…</div>
+      ) : !data.logs.length ? (
+        <div className="st-empty">Sin cambios registrados con estos filtros.</div>
+      ) : (
+        <div className="st-audit">
+          {data.logs.map((log) => {
+            const ch = log.changes || {};
+            const keys = [...new Set([...Object.keys(ch.before || {}), ...Object.keys(ch.after || {})])];
+            const isOpen = open === log.id;
+            return (
+              <Fragment key={log.id}>
+                <button type="button" className={`st-audit-row ${isOpen ? "is-open" : ""}`} onClick={() => setOpen(isOpen ? null : log.id)} aria-expanded={isOpen}>
+                  <span className="st-audit-date">{log.createdAt ? new Date(log.createdAt).toLocaleString("es-MX", { dateStyle: "short", timeStyle: "short" }) : "—"}</span>
+                  <span className="st-audit-who">{log.user?.name || "Sistema"}</span>
+                  <span className={`st-badge a-${String(log.action || "").toLowerCase()}`}>{ACTION_LABEL[log.action] || log.action}</span>
+                  <span className="st-audit-what">
+                    {MODEL_LABEL[log.model] || log.model}
+                    {keys.length ? ` · ${keys.map((k) => LABELS[k] || k).slice(0, 2).join(", ")}${keys.length > 2 ? "…" : ""}` : ""}
+                  </span>
+                  <Icon name={isOpen ? "chevronDown" : "chevRight"} size="sm" />
+                </button>
+                {isOpen ? (
+                  <div className="st-audit-detail">
+                    {keys.length ? (
+                      keys.map((k) => (
+                        <div key={k}>
+                          <span>{LABELS[k] || k}</span>
+                          <code>{showVal(ch.before?.[k])}</code>
+                          <Icon name="arrowRight" size="sm" />
+                          <code>{showVal(ch.after?.[k])}</code>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="st-muted">Sin detalle de cambios.</div>
+                    )}
+                  </div>
+                ) : null}
+              </Fragment>
+            );
+          })}
+        </div>
+      )}
 
-const cardSubtitle = {
-  marginTop: 4,
-  fontSize: 12.5,
-  color: "#64748b",
-  fontWeight: 800,
-  lineHeight: 1.4,
-};
-
-const rowItem = {
-  display: "grid",
-  gridTemplateColumns: "1fr auto",
-  gap: 14,
-  alignItems: "center",
-  padding: "13px 16px",
-  borderRadius: 14,
-  border: "1px solid rgba(226,232,240,0.9)",
-  background: "linear-gradient(135deg, rgba(255,255,255,0.99) 0%, rgba(248,250,252,0.95) 100%)",
-  transition: "box-shadow 160ms ease, border-color 160ms ease",
-};
-
-const rowTitle = {
-  fontWeight: 900,
-  fontSize: 14,
-  color: "#0f172a",
-};
-
-const rowDescription = {
-  marginTop: 4,
-  fontSize: 12.5,
-  color: "#64748b",
-  fontWeight: 800,
-  lineHeight: 1.35,
-};
-
-const fieldLabel = {
-  fontSize: 13,
-  fontWeight: 900,
-  color: "#0f172a",
-};
-
-const fieldHint = {
-  marginTop: 2,
-  fontSize: 12,
-  color: "#64748b",
-  fontWeight: 800,
-  lineHeight: 1.35,
-};
-
-const input = {
-  width: "100%",
-  padding: "10px 12px",
-  borderRadius: 12,
-  border: "1px solid rgba(226,232,240,0.95)",
-  background: "#fff",
-  color: "#0f172a",
-  outline: "none",
-  fontWeight: 900,
-  boxShadow: "0 4px 10px rgba(2,6,23,0.04)",
-  fontSize: 14,
-  boxSizing: "border-box",
-};
-
-const inputDisabled = {
-  background: "rgba(241,245,249,0.8)",
-  color: "#64748b",
-};
-
-const btnInline = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 8,
-};
-
-const btnGhostLocal = {
-  border: "1px solid rgba(203,213,225,0.95)",
-  background: "rgba(255,255,255,0.95)",
-  borderRadius: 12,
-  padding: "10px 16px",
-  cursor: "pointer",
-  fontWeight: 950,
-  color: "#0f172a",
-  boxShadow: "0 6px 14px rgba(2,6,23,0.04)",
-  fontSize: 13,
-};
-
-const btnPrimaryLocal = {
-  border: "1px solid #0f172a",
-  background: "#0f172a",
-  borderRadius: 12,
-  padding: "10px 18px",
-  cursor: "pointer",
-  fontWeight: 950,
-  color: "#fff",
-  boxShadow: "0 10px 24px rgba(2,6,23,0.14)",
-  fontSize: 13,
-};
-
-const btnCollapse = {
-  border: "1px solid rgba(226,232,240,0.95)",
-  background: "rgba(248,250,252,0.9)",
-  borderRadius: 10,
-  padding: "7px 12px",
-  cursor: "pointer",
-  fontWeight: 900,
-  color: "#475569",
-  fontSize: 12,
-};
-
-const advancedNote = {
-  fontSize: 12.5,
-  fontWeight: 800,
-  color: "#64748b",
-  lineHeight: 1.4,
-  padding: "10px 14px",
-  borderRadius: 12,
-  background: "rgba(241,245,249,0.85)",
-  border: "1px solid rgba(226,232,240,0.9)",
-  borderLeft: "3px solid #94a3b8",
-};
-
-const advancedGrid = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-  gap: 12,
-  marginTop: 2,
-};
-
-const loadingCard = {
-  borderRadius: 18,
-  padding: 18,
-  background: "rgba(255,255,255,0.98)",
-  border: "1px solid rgba(226,232,240,0.9)",
-  borderTop: "4px solid rgba(226,232,240,0.85)",
-  boxShadow: "0 8px 20px rgba(2,6,23,0.05)",
-  display: "grid",
-  gap: 10,
-};
-
-const errorBox = {
-  display: "flex",
-  alignItems: "center",
-  gap: 10,
-  padding: "12px 16px",
-  marginBottom: 4,
-  borderRadius: 14,
-  borderLeft: "4px solid #dc2626",
-  border: "1px solid rgba(254,202,202,0.9)",
-  background: "rgba(254,226,226,0.95)",
-  color: "#991b1b",
-  fontWeight: 900,
-  fontSize: 13,
-};
-
-const successBox = {
-  display: "flex",
-  alignItems: "center",
-  gap: 10,
-  padding: "12px 16px",
-  marginBottom: 4,
-  borderRadius: 14,
-  borderLeft: "4px solid #16a34a",
-  border: "1px solid rgba(187,247,208,0.9)",
-  background: "rgba(220,252,231,0.95)",
-  color: "#166534",
-  fontWeight: 900,
-  fontSize: 13,
-};
-
-const readOnlyBox = {
-  display: "flex",
-  alignItems: "center",
-  gap: 10,
-  marginTop: 4,
-  padding: "12px 16px",
-  borderRadius: 14,
-  borderLeft: "4px solid #d97706",
-  border: "1px solid rgba(253,230,138,0.9)",
-  background: "rgba(254,243,199,0.95)",
-  color: "#92400e",
-  fontWeight: 900,
-  fontSize: 13,
-};
-
-const stickyFooter = {
-  position: "sticky",
-  bottom: 0,
-  zIndex: 5,
-  marginTop: 8,
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: 12,
-  flexWrap: "wrap",
-  padding: "14px 18px",
-  borderRadius: 16,
-  border: "1px solid rgba(226,232,240,0.95)",
-  backdropFilter: "blur(10px)",
-  boxShadow: "0 -2px 0 rgba(226,232,240,0.6), 0 12px 28px rgba(2,6,23,0.08)",
-  transition: "background 200ms ease, border-left-color 200ms ease",
-};
-
-const stickyLeft = {
-  fontSize: 13,
-  color: "#64748b",
-  fontWeight: 800,
-};
-
-const auditSelect = {
-  border: "1px solid rgba(226,232,240,0.95)",
-  borderRadius: 10,
-  padding: "8px 12px",
-  fontWeight: 900,
-  background: "#fff",
-  cursor: "pointer",
-  outline: "none",
-  fontSize: 13,
-};
-
-const auditInput = {
-  border: "1px solid rgba(226,232,240,0.95)",
-  borderRadius: 10,
-  padding: "8px 12px",
-  fontWeight: 900,
-  background: "#fff",
-  outline: "none",
-  fontSize: 13,
-  color: "#0f172a",
-};
-
-const auditTh = {
-  textAlign: "left",
-  fontSize: 11,
-  color: "#64748b",
-  padding: "10px 12px",
-  fontWeight: 950,
-  whiteSpace: "nowrap",
-};
-
-const auditTd = {
-  padding: "10px 12px",
-  fontSize: 13,
-  fontWeight: 850,
-  color: "#0f172a",
-  verticalAlign: "top",
-};
+      {data.pages > 1 ? (
+        <div className="st-pager">
+          <button type="button" className="tch-btn tch-btn-ghost" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
+            Anterior
+          </button>
+          <span>
+            Página {page} de {data.pages}
+          </span>
+          <button type="button" className="tch-btn tch-btn-ghost" disabled={page >= data.pages} onClick={() => setPage((p) => p + 1)}>
+            Siguiente
+          </button>
+        </div>
+      ) : null}
+    </section>
+  );
+}

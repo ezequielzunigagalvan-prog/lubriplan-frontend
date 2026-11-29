@@ -1,5 +1,5 @@
 // src/services/settingsService.js
-import { httpGet, httpPatch } from "./http";
+import { httpGet, httpPatch, httpPost } from "./http";
 
 // GET /api/settings
 export async function getSettings() {
@@ -9,4 +9,12 @@ export async function getSettings() {
 // PATCH /api/settings (ADMIN)
 export async function updateSettings(payload) {
   return httpPatch("/settings", payload);
+}
+// Recordatorio diario de atrasadas (ADMIN)
+export async function getOverdueReminderPreview() {
+  return httpGet("/settings/overdue-reminder/preview");
+}
+
+export async function sendOverdueReminderNow() {
+  return httpPost("/settings/overdue-reminder/send", {});
 }
