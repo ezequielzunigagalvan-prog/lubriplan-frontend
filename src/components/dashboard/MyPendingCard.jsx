@@ -1,11 +1,12 @@
 // Acceso rápido "Mis pendientes" (Plan de acción) para administradores y supervisores.
-// Muestra mis pendientes abiertos en todas mis plantas: vencidos primero.
-import { useNavigate } from "react-router-dom";
+// Agrupado por planta: cada grupo dice de qué planta es y qué se abre al tocarlo.
 import { Icon } from "../ui/lpIcons";
 import { usePlant } from "../../context/PlantContext";
-import useMyPending from "../../hooks/useMyPending";
+import useMyPending, { useOpenMyPending } from "../../hooks/useMyPending";
 import { CATEGORY } from "../actionPlan/actionPlanUi";
 import "./MyPendingCard.css";
+
+const PER_PLANT = 4;
 
 const dueText = (i) =>
   i.overdue
@@ -14,22 +15,21 @@ const dueText = (i) =>
     ? "Vence hoy"
     : `Vence en ${i.daysLeft} día${i.daysLeft === 1 ? "" : "s"}`;
 
-export default function MyPendingCard() {
-  const navigate = useNavigate();
-  const { currentPlantId, setPlant } = usePlant();
-  const data = useMyPending();
-  const multi = (data?.byPlant?.length || 0) > 1;
+export default function MyPendingCard({ plantId = null, data: given = null }) {
+  const own = useMyPending({ enabled: !given });
+  const data = given || own;
+  const openIn = useOpenMyPending();
+  const { currentPlantId } = usePlant();
 
-  const open = (item) => {
-    const go = () => navigate(`/action-plan?scope=mine${item ? `&item=${item.id}` : ""}`);
-    if (item && String(item.plantId) !== String(currentPlantId) && setPlant) {
-      setPlant(item.plantId);
-      setTimeout(go, 50);
-    } else go();
-  };
+  // Solo una planta (dashboard de planta) o todas (panel multiplanta)
+  const plants = (data?.byPlant || []).filter((p) => !plantId || String(p.plantId) === String(plantId));
+  const items = (data?.items || []).filter((i) => !plantId || String(i.plantId) === String(plantId));
+  const totals = plantId
+    ? plants.reduce((s, p) => ({ total: s.total + p.open, overdue: s.overdue + p.overdue, dueSoon: s.dueSoon + (p.dueSoon || 0) }), { total: 0, overdue: 0, dueSoon: 0 })
+    : { total: data?.total ?? 0, overdue: data?.overdue ?? 0, dueSoon: data?.dueSoon ?? 0 };
 
   return (
-    <section className={`mpc ${data?.overdue ? "is-alert" : ""}`} aria-label="Mis pendientes">
+    <section className={`mpc ${totals.overdue ? "is-alert" : ""}`} aria-label="Mis pendientes">
       <header className="mpc-head">
         <div className="mpc-title">
           <span className="mpc-icon">
@@ -37,56 +37,85 @@ export default function MyPendingCard() {
           </span>
           <div>
             <b>Mis pendientes</b>
-            <small>Plan de acción{multi ? " · todas mis plantas" : ""}</small>
+            <small>{plantId ? "Plan de acción de esta planta" : `Plan de acción · ${plants.length} planta${plants.length === 1 ? "" : "s"} con pendientes`}</small>
           </div>
         </div>
         <div className="mpc-stats">
-          <span className={data?.overdue ? "is-red" : ""}>
-            <b>{data ? data.overdue : "—"}</b> vencidos
+          <span className={totals.overdue ? "is-red" : ""}>
+            <b>{data ? totals.overdue : "—"}</b> vencidos
           </span>
-          <span className={data?.dueSoon ? "is-amber" : ""}>
-            <b>{data ? data.dueSoon : "—"}</b> esta semana
+          <span className={totals.dueSoon ? "is-amber" : ""}>
+            <b>{data ? totals.dueSoon : "—"}</b> esta semana
           </span>
           <span>
-            <b>{data ? data.total : "—"}</b> abiertos
+            <b>{data ? totals.total : "—"}</b> abiertos
           </span>
         </div>
-        <button type="button" className="mpc-btn" onClick={() => open(null)}>
-          Ver mis pendientes <Icon name="chevRight" size="sm" />
-        </button>
       </header>
 
       {!data ? (
         <div className="mpc-empty">Cargando…</div>
-      ) : !data.items?.length ? (
+      ) : !items.length ? (
         <div className="mpc-empty">
           <Icon name="checkCircle" size="sm" /> {data.error ? "No se pudieron cargar tus pendientes." : "No tienes pendientes abiertos."}
         </div>
       ) : (
-        <ul className="mpc-list">
-          {data.items.map((i) => {
-            const cat = CATEGORY[i.category] || { label: i.category, color: "#64748b", icon: "doc" };
+        <div className="mpc-groups">
+          {plants.map((p) => {
+            const list = items.filter((i) => String(i.plantId) === String(p.plantId));
+            const rest = p.open - Math.min(PER_PLANT, list.length);
+            const isCurrent = String(p.plantId) === String(currentPlantId);
             return (
-              <li key={i.id}>
-                <button type="button" className={`mpc-item ${i.overdue ? "is-overdue" : ""}`} onClick={() => open(i)} style={{ "--cat": cat.color }}>
-                  <span className="mpc-item-main">
-                    <b title={i.title}>{i.title}</b>
-                    <small>
-                      {cat.label}
-                      {multi ? ` · ${i.plantName}` : ""}
-                    </small>
+              <div key={p.plantId} className={`mpc-group ${p.overdue ? "is-alert" : ""}`}>
+                <div className="mpc-group-head">
+                  <span className="mpc-plant">
+                    <Icon name="building" size="sm" /> {p.name}
+                    {isCurrent && !plantId ? <em>planta actual</em> : null}
                   </span>
-                  <span className="mpc-item-side">
-                    <span className={`mpc-due ${i.overdue ? "is-red" : i.daysLeft <= 2 ? "is-amber" : ""}`}>{dueText(i)}</span>
-                    <span className="mpc-bar" aria-label={`Avance ${i.progress}%`}>
-                      <span style={{ width: `${i.progress}%` }} />
-                    </span>
+                  <span className="mpc-group-count">
+                    {p.overdue ? <b className="is-red">{p.overdue} vencido{p.overdue === 1 ? "" : "s"}</b> : null}
+                    {p.open} abierto{p.open === 1 ? "" : "s"}
                   </span>
-                </button>
-              </li>
+                  <button type="button" className="mpc-btn" onClick={() => openIn(p.plantId)} title={`Abrir Mis pendientes en ${p.name}`}>
+                    Abrir en {plantId ? "Plan de acción" : p.name} <Icon name="chevRight" size="sm" />
+                  </button>
+                </div>
+                <ul className="mpc-list">
+                  {list.slice(0, PER_PLANT).map((i) => {
+                    const cat = CATEGORY[i.category] || { label: i.category, color: "#64748b" };
+                    return (
+                      <li key={i.id}>
+                        <button
+                          type="button"
+                          className={`mpc-item ${i.overdue ? "is-overdue" : ""}`}
+                          onClick={() => openIn(i.plantId, i.id)}
+                          style={{ "--cat": cat.color }}
+                          title={`Abrir “${i.title}” en ${p.name}`}
+                        >
+                          <span className="mpc-item-main">
+                            <b>{i.title}</b>
+                            <small>{cat.label}</small>
+                          </span>
+                          <span className="mpc-item-side">
+                            <span className={`mpc-due ${i.overdue ? "is-red" : i.daysLeft <= 2 ? "is-amber" : ""}`}>{dueText(i)}</span>
+                            <span className="mpc-bar" aria-label={`Avance ${i.progress}%`}>
+                              <span style={{ width: `${i.progress}%` }} />
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {rest > 0 ? (
+                  <button type="button" className="mpc-more" onClick={() => openIn(p.plantId)}>
+                    +{rest} más en {p.name}
+                  </button>
+                ) : null}
+              </div>
             );
           })}
-        </ul>
+        </div>
       )}
     </section>
   );

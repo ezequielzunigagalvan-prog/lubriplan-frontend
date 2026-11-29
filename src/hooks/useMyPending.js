@@ -1,12 +1,14 @@
 // Resumen de "Mis pendientes" (Plan de acción) en todas mis plantas; se recarga al cambiar de planta.
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { usePlant } from "../context/PlantContext";
 import { getMyActionSummary } from "../services/actionPlanService";
 
-export default function useMyPending() {
+export default function useMyPending({ enabled = true } = {}) {
   const [data, setData] = useState(null);
   const { currentPlantId } = usePlant();
   useEffect(() => {
+    if (!enabled) return undefined;
     let alive = true;
     getMyActionSummary()
       .then((r) => alive && setData(r))
@@ -14,6 +16,16 @@ export default function useMyPending() {
     return () => {
       alive = false;
     };
-  }, [currentPlantId]);
+  }, [currentPlantId, enabled]);
   return data;
+}
+
+/** Abre el Plan de acción en "Mis pendientes" de la planta indicada (cambia de planta si hace falta). */
+export function useOpenMyPending() {
+  const navigate = useNavigate();
+  const { currentPlantId, setPlant } = usePlant();
+  return async (plantId, itemId = null) => {
+    if (plantId && String(plantId) !== String(currentPlantId) && setPlant) await setPlant(plantId);
+    navigate(`/action-plan?scope=mine${itemId ? `&item=${itemId}` : ""}`);
+  };
 }

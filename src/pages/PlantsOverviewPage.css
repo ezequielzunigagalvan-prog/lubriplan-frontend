@@ -132,3 +132,9 @@
   .psb-body .po-ring { justify-self: center; }
   .psb-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Mis pendientes dentro de la tarjeta de cada planta */
+.po-mine { display: inline-flex; align-items: center; gap: 6px; justify-self: start; align-self: flex-start; padding: 6px 10px; border-radius: 10px; border: 1px solid #ddd6fe; background: #f5f3ff; color: #5b21b6; font-size: 12px; font-weight: 800; cursor: pointer; }
+.po-mine:hover { background: #ede9fe; }
+.po-mine.is-red { border-color: #fecaca; background: #fef2f2; color: #b91c1c; }
+.po-mine b { font-weight: 950; }

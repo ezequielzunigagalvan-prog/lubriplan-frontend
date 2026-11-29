@@ -33,3 +33,17 @@
 @media (max-width: 560px) {
   .mpc-btn { width: 100%; justify-content: center; }
 }
+
+/* Agrupado por planta */
+.mpc-groups { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); align-items: start; }
+.mpc-group { min-width: 0; display: grid; gap: 8px; padding: 10px; border-radius: 14px; border: 1px solid #e2e8f0; background: #f8fafc; }
+.mpc-group.is-alert { border-color: #fecaca; background: #fff8f8; }
+.mpc-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.mpc-plant { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 160px; min-width: 0; font-size: 14px; font-weight: 950; color: #0f172a; overflow-wrap: anywhere; }
+.mpc-plant em { font-style: normal; padding: 1px 7px; border-radius: 999px; background: rgba(249, 115, 22, 0.12); color: #c2410c; font-size: 10.5px; font-weight: 900; }
+.mpc-group-count { display: inline-flex; gap: 8px; font-size: 12px; font-weight: 800; color: #64748b; }
+.mpc-group-count .is-red { color: #b91c1c; }
+.mpc-group .mpc-btn { height: 32px; font-size: 12px; max-width: 100%; }
+.mpc-group .mpc-list { grid-template-columns: 1fr; }
+.mpc-more { justify-self: start; border: 0; background: transparent; padding: 2px 4px; font: inherit; font-size: 12px; font-weight: 800; color: #2563eb; cursor: pointer; }
+.mpc-more:hover { text-decoration: underline; }

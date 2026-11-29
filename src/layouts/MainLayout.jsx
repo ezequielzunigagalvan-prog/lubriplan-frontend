@@ -240,8 +240,16 @@ export default function MainLayout({ children }) {
     notifications: true,
   };
 
+  // Admin y supervisor: en el panel multiplanta (/dashboard) el menú solo muestra el panel;
+  // los módulos aparecen al entrar a una planta (todo lo demás trabaja sobre una planta).
+  const isManager = role === "ADMIN" || role === "SUPERVISOR";
+  const multiView = isManager && (pathname === "/dashboard" || pathname === "/dashboard/");
+  if (multiView) for (const k of Object.keys(can)) can[k] = false;
+
   const isActive = (path) => {
     if (path === "/") return pathname === "/";
+    // /dashboard (todas las plantas) y /dashboard/planta son entradas distintas en el menú
+    if (path === "/dashboard" && isManager) return pathname === "/dashboard";
     return pathname === path || pathname.startsWith(`${path}/`);
   };
 
@@ -526,7 +534,33 @@ export default function MainLayout({ children }) {
             <div style={sideSection}>MENÚ</div>
 
         <nav style={sideNav}>
-          {can.dashboard && (
+          {isManager ? (
+            <>
+              <NavLink className="lpSideLink" to="/dashboard" end style={navLinkStyle("/dashboard")}>
+                <span style={sideRow}>
+                  <span style={navIconStyle("/dashboard")}>
+                    <Icon name="building" />
+                  </span>
+                  <span style={sideText}>Todas las plantas</span>
+                </span>
+              </NavLink>
+              {multiView ? (
+                <div style={multiHint}>
+                  <Icon name="info" size="sm" />
+                  <span>Elige una planta en el panel para ver sus módulos: rutas, actividades, equipos, inventario y más.</span>
+                </div>
+              ) : (
+                <NavLink className="lpSideLink" to="/dashboard/planta" style={navLinkStyle("/dashboard/planta")}>
+                  <span style={sideRow}>
+                    <span style={navIconStyle("/dashboard/planta")}>
+                      <Icon name="tool" />
+                    </span>
+                    <span style={sideText}>Panel de {currentPlant?.name ? <b style={{ fontWeight: "inherit" }}>{currentPlant.name}</b> : "planta"}</span>
+                  </span>
+                </NavLink>
+              )}
+            </>
+          ) : can.dashboard ? (
             <NavLink className="lpSideLink" to="/dashboard" style={navLinkStyle("/dashboard")}>
               <span style={sideRow}>
                 <span style={navIconStyle("/dashboard")}>
@@ -535,7 +569,7 @@ export default function MainLayout({ children }) {
                 <span style={sideText}>Panel</span>
               </span>
             </NavLink>
-          )}
+          ) : null}
 
           {can.routes && (
             <NavLink className="lpSideLink" to="/routes" style={navLinkStyle("/routes")}>
@@ -633,7 +667,7 @@ export default function MainLayout({ children }) {
             }
           `}</style>
 
-          {canSeeMaintenance && (
+          {canSeeMaintenance && !multiView && (
             <NavLink className="lpSideLink" to="/maintenance/app" style={navLinkStyle("/maintenance/app")}>
               <span style={sideRow}>
                 <span style={navIconStyle("/maintenance/app")}>
@@ -1149,6 +1183,21 @@ const roleChip = {
   fontWeight: 950,
   textTransform: "uppercase",
   whiteSpace: "nowrap",
+};
+
+const multiHint = {
+  display: "flex",
+  gap: 8,
+  alignItems: "flex-start",
+  margin: "6px 4px",
+  padding: "10px 12px",
+  borderRadius: 12,
+  background: "rgba(249,115,22,0.08)",
+  border: "1px dashed rgba(249,115,22,0.35)",
+  color: "#9a3412",
+  fontSize: 12,
+  fontWeight: 700,
+  lineHeight: 1.4,
 };
 
 const sideSection = {

@@ -10,6 +10,7 @@ import { httpGet, httpPost } from "../services/http";
 import { Icon } from "../components/ui/lpIcons";
 import { Ring, Spark } from "../components/dashboard/PlantGauges";
 import MyPendingCard from "../components/dashboard/MyPendingCard";
+import useMyPending, { useOpenMyPending } from "../hooks/useMyPending";
 import "./PlantsOverviewPage.css";
 
 const LEVEL = {
@@ -49,7 +50,7 @@ function Stat({ value, label, tone = "", icon }) {
   );
 }
 
-function PlantCard({ p, current, onOpen }) {
+function PlantCard({ p, current, onOpen, mine, onOpenMine }) {
   const lv = LEVEL[p.health?.level] || LEVEL.ok;
   return (
     <button type="button" className={`po-card ${lv.cls} ${current ? "is-current" : ""}`} onClick={() => onOpen(p)}>
@@ -93,6 +94,29 @@ function PlantCard({ p, current, onOpen }) {
           {current ? "Planta actual · " : ""}Abrir <Icon name="arrowRight" size="sm" />
         </span>
       </div>
+      {mine?.open ? (
+        <span
+          role="link"
+          tabIndex={0}
+          className={`po-mine ${mine.overdue ? "is-red" : ""}`}
+          title={`Abrir mis pendientes de ${p.name}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenMine?.(p.id);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              e.stopPropagation();
+              onOpenMine?.(p.id);
+            }
+          }}
+        >
+          <Icon name="doc" size="sm" /> Mis pendientes aquí: <b>{mine.open}</b>
+          {mine.overdue ? ` · ${mine.overdue} vencido${mine.overdue === 1 ? "" : "s"}` : ""}
+          <Icon name="chevRight" size="sm" />
+        </span>
+      ) : null}
       <div className="po-card-meta">
         Última actividad {ago(p.lastActivityAt)}
         {p.lowStock ? ` · ${p.lowStock} lubricante${p.lowStock === 1 ? "" : "s"} en mínimo` : ""}
@@ -104,6 +128,9 @@ function PlantCard({ p, current, onOpen }) {
 
 export default function PlantsOverviewPage() {
   const navigate = useNavigate();
+  const myPending = useMyPending();
+  const openMine = useOpenMyPending();
+  const mineByPlant = new Map((myPending?.byPlant || []).map((x) => [String(x.plantId), x]));
   const { user } = useAuth();
   const { currentPlantId, setPlant, refreshPlants } = usePlant();
   const role = String(user?.role || "").toUpperCase();
@@ -215,7 +242,7 @@ export default function PlantsOverviewPage() {
           </section>
         ) : null}
 
-        <MyPendingCard />
+        <MyPendingCard data={myPending} />
 
         <div className="po-tools">
           <div className="po-search">
@@ -259,7 +286,7 @@ export default function PlantsOverviewPage() {
 
         <div className="po-grid">
           {items.map((p) => (
-            <PlantCard key={p.id} p={p} current={String(p.id) === String(currentPlantId)} onOpen={openPlant} />
+            <PlantCard key={p.id} p={p} current={String(p.id) === String(currentPlantId)} onOpen={openPlant} mine={mineByPlant.get(String(p.id))} onOpenMine={openMine} />
           ))}
         </div>
 
