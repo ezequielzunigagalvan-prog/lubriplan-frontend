@@ -18,3 +18,8 @@ export async function getOverdueReminderPreview() {
 export async function sendOverdueReminderNow() {
   return httpPost("/settings/overdue-reminder/send", {});
 }
+
+// Datos de la planta actual (ADMIN): nombre y zona horaria
+export async function updatePlantInfo(plantId, { name, timezone }) {
+  return httpPatch(`/plants/${plantId}`, { name, timezone });
+}

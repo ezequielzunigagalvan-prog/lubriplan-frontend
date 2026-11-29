@@ -109,3 +109,11 @@
   .st-audit-detail > div > span { min-width: 0; width: 100%; }
   .st-savebar .tch-btn { flex: 1; justify-content: center; }
 }
+
+/* Datos de la planta */
+.st-plant { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.st-plant-actions { display: flex; gap: 8px; }
+@media (max-width: 860px) {
+  .st-plant { grid-template-columns: 1fr; }
+  .st-plant-actions .tch-btn { flex: 1; justify-content: center; }
+}

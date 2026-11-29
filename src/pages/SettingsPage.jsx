@@ -8,7 +8,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import MainLayout from "../layouts/MainLayout";
-import { getSettings, updateSettings, getOverdueReminderPreview, sendOverdueReminderNow } from "../services/settingsService";
+import { getSettings, updateSettings, getOverdueReminderPreview, sendOverdueReminderNow, updatePlantInfo } from "../services/settingsService";
 import { getAuditLog } from "../services/auditLogService";
 import { useAuth } from "../context/AuthContext";
 import { usePlant } from "../context/PlantContext";
@@ -17,6 +17,23 @@ import "./TechniciansPage.css";
 import "./SettingsPage.css";
 
 const HOURS = Array.from({ length: 18 }, (_, i) => i + 5); // 5:00 a 22:00
+
+const TIMEZONES = [
+  ["America/Mexico_City", "Centro de México (CDMX, Guadalajara, Monterrey)"],
+  ["America/Monterrey", "Monterrey"],
+  ["America/Chihuahua", "Chihuahua"],
+  ["America/Hermosillo", "Sonora (sin horario de verano)"],
+  ["America/Mazatlan", "Pacífico (Sinaloa, Nayarit, BCS)"],
+  ["America/Tijuana", "Noroeste (Baja California)"],
+  ["America/Cancun", "Sureste (Quintana Roo)"],
+  ["America/Bogota", "Colombia"],
+  ["America/Lima", "Perú"],
+  ["America/Santiago", "Chile"],
+  ["America/Argentina/Buenos_Aires", "Argentina"],
+  ["America/New_York", "EE. UU. Este"],
+  ["America/Chicago", "EE. UU. Centro"],
+  ["America/Los_Angeles", "EE. UU. Pacífico"],
+];
 
 const SECTIONS = [
   {
@@ -89,6 +106,9 @@ const LABELS = Object.fromEntries([
   ["overdueSummaryEmailEnabled", "Correo diario de atrasadas"],
   ["overdueReminderSkipWeekends", "Sin recordatorio en fin de semana"],
   ["recordatorioEnviadoManual", "Recordatorio enviado a mano (avisos)"],
+  ["name", "Nombre"],
+  ["timezone", "Zona horaria"],
+  ["active", "Activa"],
 ]);
 
 const MODELS = ["AppSettings", "PreventiveOrder", "ActionItem", "Plant", "UserPlant", "User", "Technician", "Equipment", "Route", "Lubricant", "Execution", "PurchaseOrder"];
@@ -134,7 +154,7 @@ function Row({ title, desc, children, sub = false }) {
 
 export default function SettingsPage() {
   const { user } = useAuth();
-  const { currentPlant, currentPlantId } = usePlant();
+  const { currentPlant, currentPlantId, refreshPlants } = usePlant();
   const isAdmin = String(user?.role || "").toUpperCase() === "ADMIN";
 
   const [tab, setTab] = useState("ajustes");
@@ -232,6 +252,8 @@ export default function SettingsPage() {
           <>
             {error ? <div className="st-error">{error}</div> : null}
 
+            <PlantInfoCard plant={currentPlant} plantId={currentPlantId} readOnly={!isAdmin} onSaved={refreshPlants} />
+
             <ReminderCard form={form} set={set} readOnly={readOnly} dirty={REMINDER_KEYS.some((k) => changed.includes(k))} />
 
             <div className="st-grid">
@@ -295,6 +317,82 @@ export default function SettingsPage() {
         )}
       </div>
     </MainLayout>
+  );
+}
+
+function PlantInfoCard({ plant, plantId, readOnly, onSaved }) {
+  const [name, setName] = useState(plant?.name || "");
+  const [timezone, setTimezone] = useState(plant?.timezone || "America/Mexico_City");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    setName(plant?.name || "");
+    setTimezone(plant?.timezone || "America/Mexico_City");
+    setError("");
+  }, [plant?.id, plant?.name, plant?.timezone]);
+
+  const dirty = name.trim() !== (plant?.name || "") || timezone !== (plant?.timezone || "America/Mexico_City");
+  const zones = TIMEZONES.some(([z]) => z === timezone) ? TIMEZONES : [[timezone, timezone], ...TIMEZONES];
+
+  async function save() {
+    if (name.trim().length < 2) {
+      setError("Escribe el nombre de la planta.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await updatePlantInfo(plantId, { name: name.trim(), timezone });
+      await onSaved?.();
+      toast.success("Datos de la planta actualizados");
+    } catch (e) {
+      setError(e?.message || "No se pudieron guardar los datos de la planta");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="st-card">
+      <header className="st-card-head">
+        <span className="st-card-icon">
+          <Icon name="building" size="sm" />
+        </span>
+        <div>
+          <h2>Datos de la planta</h2>
+          <p>Nombre que ven todos los usuarios y zona horaria con la que se calculan fechas, atrasos y recordatorios.</p>
+        </div>
+      </header>
+      <div className="st-plant">
+        <label className="st-field">
+          <span>Nombre de la planta</span>
+          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} disabled={readOnly || saving} />
+        </label>
+        <label className="st-field">
+          <span>Zona horaria</span>
+          <select value={timezone} onChange={(e) => setTimezone(e.target.value)} disabled={readOnly || saving}>
+            {zones.map(([z, label]) => (
+              <option key={z} value={z}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="st-plant-actions">
+          <button type="button" className="tch-btn tch-btn-ghost" onClick={() => { setName(plant?.name || ""); setTimezone(plant?.timezone || "America/Mexico_City"); setError(""); }} disabled={!dirty || saving}>
+            Descartar
+          </button>
+          <button type="button" className="tch-btn tch-btn-primary" onClick={save} disabled={!dirty || saving || readOnly}>
+            <Icon name="check" size="sm" /> {saving ? "Guardando…" : "Guardar datos"}
+          </button>
+        </div>
+      </div>
+      {timezone !== (plant?.timezone || "America/Mexico_City") ? (
+        <div className="st-note">Cambiar la zona horaria cambia qué se considera “hoy” para actividades atrasadas, recordatorios y reportes de esta planta.</div>
+      ) : null}
+      {error ? <div className="st-error">{error}</div> : null}
+    </section>
   );
 }
 
