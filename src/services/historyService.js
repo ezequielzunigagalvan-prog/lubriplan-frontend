@@ -67,3 +67,16 @@ export const exportHistoryExecutions = (params, plantId) =>
 
 export const exportHistoryMovements = (params, plantId) =>
   downloadCsv("/history/lubricant-movements/export", params, plantId, "historial-movimientos.csv");
+
+/* Por equipo, consumos y fallas */
+export const getHistoryEquipmentOptions = () => httpGet("/history/equipment-options");
+export const getHistoryEquipment = (params = {}) => httpGet(`/history/equipment${buildQuery(params)}`);
+export const getEquipmentHistory = (id, params = {}) => httpGet(`/history/equipment/${id}${buildQuery(params)}`);
+export const getEquipmentTimeline = (id, params = {}) => httpGet(`/history/equipment/${id}/timeline${buildQuery(params)}`);
+export const getHistoryConsumption = (params = {}) => httpGet(`/history/consumption${buildQuery(params)}`);
+export const getHistoryFailures = (params = {}) => httpGet(`/history/failures${buildQuery(params)}`);
+
+export const exportHistoryEquipment = (params, plantId) => downloadCsv("/history/equipment/export", params, plantId, "historial-equipos.csv");
+export const exportEquipmentHistory = (id, params, plantId) => downloadCsv(`/history/equipment/${id}/export`, params, plantId, "expediente.csv");
+export const exportHistoryConsumption = (params, plantId) => downloadCsv("/history/consumption/export", params, plantId, "historial-consumos.csv");
+export const exportHistoryFailures = (params, plantId) => downloadCsv("/history/failures/export", params, plantId, "historial-fallas.csv");

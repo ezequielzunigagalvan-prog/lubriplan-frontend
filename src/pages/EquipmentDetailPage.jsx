@@ -133,6 +133,9 @@ export default function EquipmentDetailPage() {
             </div>
           </div>
           <div className="tch-head-actions">
+            <button type="button" className="tch-btn tch-btn-ghost" onClick={() => navigate(`/history?tab=equipment&equipmentId=${eq.id}`)} title="Actividades, consumos, fallas y más">
+              <Icon name="history" size="sm" /> Historial completo
+            </button>
             <button type="button" className="tch-btn tch-btn-ghost" onClick={() => navigate(`/equipments/${eq.id}/lubrication-card`)}>
               <Icon name="doc" size="sm" /> Carta de lubricación
             </button>

@@ -30,6 +30,8 @@ export function presetRange(key, now = new Date()) {
       return { from: toYMD(new Date(y, m - 1, 1)), to: toYMD(new Date(y, m, 0)) };
     case "year":
       return { from: toYMD(new Date(y, 0, 1)), to: today };
+    case "all":
+      return { from: "", to: "" };
     default:
       return null;
   }
@@ -102,4 +104,34 @@ export function delayInfo(days) {
   if (days == null) return null;
   if (days <= 0) return { label: days < 0 ? "Adelantada" : "A tiempo", cls: "is-ok" };
   return { label: `${days} día${days === 1 ? "" : "s"} de retraso`, cls: "is-late" };
+}
+
+const REPORT_STATUS = {
+  OPEN: { label: "Abierto", cls: "is-bad" },
+  IN_PROGRESS: { label: "En proceso", cls: "is-late" },
+  RESOLVED: { label: "Resuelto", cls: "is-ok" },
+  DISMISSED: { label: "Descartado", cls: "is-info" },
+};
+export const reportStatusInfo = (s) => REPORT_STATUS[String(s || "").toUpperCase()] || { label: s || "—", cls: "is-info" };
+
+const OIL_STATUS = {
+  PENDING: { label: "En laboratorio", row: "c-none", tone: "" },
+  NORMAL: { label: "Normal", row: "c-baja", tone: "is-green" },
+  CAUTION: { label: "Precaución", row: "c-media", tone: "is-orange" },
+  CRITICAL: { label: "Crítico", row: "c-critica", tone: "is-red" },
+};
+export const oilStatusInfo = (s) => OIL_STATUS[String(s || "").toUpperCase()] || OIL_STATUS.PENDING;
+
+export const activityTitle = (ex) => ex?.route?.name || ex?.manualTitle || "Actividad";
+
+/** Lo descontado del inventario en la actividad. */
+export function deductedText(ex) {
+  const mv = (ex?.lubricantMovements || []).find((m) => m.type === "OUT");
+  return mv ? `${fmtQty(mv.quantity)} ${mv.lubricant?.unit || ""}`.trim() : null;
+}
+
+export function quantityText(ex) {
+  const qty = ex?.usedInputQuantity ?? ex?.usedQuantity;
+  if (qty == null) return null;
+  return `${fmtQty(qty)} ${ex?.usedInputUnit || ex?.route?.unit || ""}`.trim();
 }

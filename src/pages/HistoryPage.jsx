@@ -1,5 +1,6 @@
 ﻿// src/pages/HistoryPage.jsx
-// Historial auditable: actividades completadas, movimientos de inventario y órdenes preventivas.
+// Historial auditable: expediente por equipo, actividades, consumos, fallas, movimientos de
+// inventario y órdenes preventivas.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -9,28 +10,38 @@ import {
   getHistoryLubricantMovements,
   exportHistoryExecutions,
   exportHistoryMovements,
+  getHistoryEquipmentOptions,
+  exportHistoryEquipment,
+  exportEquipmentHistory,
+  exportHistoryConsumption,
+  exportHistoryFailures,
 } from "../services/historyService";
 import { preventiveOrdersService } from "../services/preventiveOrdersService";
 import { getTechnicians } from "../services/techniciansService";
-import { API_ASSETS_URL } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import { usePlant } from "../context/PlantContext";
 import { Icon } from "../components/ui/lpIcons";
 import {
   presetRange,
   monthRange,
-  conditionInfo,
-  KIND_LABEL,
   moveInfo,
   fmtQty,
   fmtDateTime,
   rangeLabel,
-  delayInfo,
 } from "../utils/history";
 import { reasonLabel } from "../utils/inventory";
+import ActivityRow from "../components/history/ActivityRow";
+import ActivityDrawer from "../components/history/ActivityDrawer";
+import FailureDrawer from "../components/history/FailureDrawer";
+import Pager from "../components/history/Pager";
+import EquipmentHistoryList from "../components/history/EquipmentHistoryList";
+import EquipmentExpediente from "../components/history/EquipmentExpediente";
+import ConsumptionView from "../components/history/ConsumptionView";
+import FailuresView from "../components/history/FailuresView";
 import "./TechniciansPage.css";
 import "./InventoryPage.css";
 import "./EquipmentsPage.css";
+import "./AnalysisPage.css";
 import "./HistoryPage.css";
 
 const PRESETS = [
@@ -39,14 +50,21 @@ const PRESETS = [
   ["month", "Este mes"],
   ["prev", "Mes anterior"],
   ["year", "Este año"],
+  ["all", "Todo"],
 ];
 
-const imgUrl = (raw) => {
-  if (!raw) return "";
-  const s = String(raw);
-  if (/^https?:\/\//.test(s)) return s;
-  return s.startsWith("/") ? `${API_ASSETS_URL}${s}` : s;
-};
+const TABS = [
+  ["equipment", "Por equipo", "equipment"],
+  ["executions", "Actividades", "check"],
+  ["consumption", "Consumos", "drop"],
+  ["failures", "Fallas", "warn"],
+  ["movements", "Movimientos de inventario", "list"],
+  ["olp", "Órdenes preventivas", "doc"],
+];
+const TAB_KEYS = TABS.map(([k]) => k);
+// Pestañas que cargan sus propios datos.
+const VIEWS = new Set(["equipment", "consumption", "failures"]);
+const NO_FILTERS = {};
 
 function useDebounced(value, ms = 350) {
   const [v, setV] = useState(value);
@@ -65,16 +83,23 @@ export default function HistoryPage() {
   const role = String(user?.role || "TECHNICIAN").toUpperCase();
   const isTech = role === "TECHNICIAN";
 
-  // Deep links: ?month=YYYY-MM, ?filter=bad-condition, ?tab=movements|olp
+  // Deep links: ?month=YYYY-MM, ?filter=bad-condition, ?tab=…, ?equipmentId=
   const qs = useMemo(() => new URLSearchParams(location.search || ""), [location.search]);
   const urlMonth = qs.get("month") || "";
   const badCondition = qs.get("filter") === "bad-condition";
   const urlTab = qs.get("tab");
+  const urlEquipment = Number(qs.get("equipmentId")) || null;
 
-  const initialRange = monthRange(urlMonth) || presetRange("month");
-  const [tab, setTab] = useState(["movements", "olp"].includes(urlTab) ? urlTab : "executions");
+  const initialRange = monthRange(urlMonth) || presetRange(urlEquipment ? "all" : "month");
+  // Los accesos con mes o filtro (tablero) van a Actividades; sin ellos se abre Por equipo.
+  const [tab, setTab] = useState(TAB_KEYS.includes(urlTab) ? urlTab : urlMonth || badCondition ? "executions" : "equipment");
+  const [equipmentId, setEquipmentId] = useState(urlEquipment);
   const [range, setRange] = useState(initialRange);
-  const [preset, setPreset] = useState(urlMonth ? "" : "month");
+  const [preset, setPreset] = useState(urlMonth ? "" : urlEquipment ? "all" : "month");
+  const [equipmentOptions, setEquipmentOptions] = useState([]);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [viewFilters, setViewFilters] = useState(NO_FILTERS);
+  const [failure, setFailure] = useState(null);
   const [search, setSearch] = useState("");
   const q = useDebounced(search.trim());
 
@@ -105,6 +130,27 @@ export default function HistoryPage() {
     }
   }, [urlMonth]);
 
+  // Otro equipo en la URL (p. ej. desde la ficha del equipo con el Historial ya abierto).
+  useEffect(() => {
+    if (!urlEquipment) return;
+    setTab("equipment");
+    setEquipmentId(urlEquipment);
+  }, [urlEquipment]);
+
+  useEffect(() => {
+    if (!currentPlantId) return;
+    getHistoryEquipmentOptions()
+      .then((r) => setEquipmentOptions(Array.isArray(r?.items) ? r.items : []))
+      .catch(() => setEquipmentOptions([]));
+  }, [currentPlantId]);
+
+  // Al cambiar de planta, el equipo elegido ya no aplica.
+  const plantRef = useRef(currentPlantId);
+  useEffect(() => {
+    if (plantRef.current && currentPlantId && String(plantRef.current) !== String(currentPlantId)) setEquipmentId(null);
+    if (currentPlantId) plantRef.current = currentPlantId;
+  }, [currentPlantId]);
+
   useEffect(() => {
     if (isTech || !currentPlantId) return;
     getTechnicians()
@@ -115,10 +161,10 @@ export default function HistoryPage() {
   // Vuelve a la página 1 al cambiar cualquier filtro.
   useEffect(() => {
     setPage(1);
-  }, [tab, range, q, condition, technicianId, evidence, moveType, pageSize, badCondition, currentPlantId]);
+  }, [tab, range, q, condition, technicianId, evidence, moveType, pageSize, badCondition, currentPlantId, equipmentId]);
 
   const params = useMemo(() => {
-    const base = { from: range.from, to: range.to, q, page, pageSize };
+    const base = { from: range.from, to: range.to, q, page, pageSize, equipmentId: tab === "olp" ? "" : equipmentId };
     if (tab === "executions") {
       return {
         ...base,
@@ -130,10 +176,13 @@ export default function HistoryPage() {
     }
     if (tab === "movements") return { ...base, type: moveType };
     return base;
-  }, [tab, range, q, page, pageSize, condition, technicianId, evidence, moveType, badCondition, isTech]);
+  }, [tab, range, q, page, pageSize, condition, technicianId, evidence, moveType, badCondition, isTech, equipmentId]);
+
+  const rangeFilters = useMemo(() => ({ from: range.from, to: range.to }), [range]);
+  const eqFilters = useMemo(() => ({ ...rangeFilters, equipmentId: equipmentId || "" }), [rangeFilters, equipmentId]);
 
   const load = useCallback(async () => {
-    if (loadingPlants || !currentPlantId) return;
+    if (loadingPlants || !currentPlantId || VIEWS.has(tab)) return;
     const id = ++reqRef.current;
     setLoading(true);
     setError("");
@@ -200,8 +249,43 @@ export default function HistoryPage() {
     navigate({ search: p.toString() ? `?${p}` : "" }, { replace: true });
   };
 
+  // Abre una actividad por folio sin salir de la vista.
+  const openActivityId = useCallback(async (id) => {
+    try {
+      const r = await getHistoryExecutions({ q: `#${id}`, pageSize: 50 });
+      const ex = (r?.items || []).find((x) => x.id === id);
+      if (!ex) throw new Error("No se encontró la actividad");
+      setFailure(null);
+      setDetail(ex);
+    } catch (e) {
+      toast.error(e?.message || "No se pudo abrir la actividad");
+    }
+  }, []);
+
+  const openEquipment = useCallback((id) => {
+    setFailure(null);
+    setDetail(null);
+    setSearch("");
+    setEquipmentId(id);
+    setTab("equipment");
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const closeEquipment = () => {
+    setEquipmentId(null);
+    if (urlEquipment) navigate({ search: "" }, { replace: true });
+  };
+
+  const setTimelineType = useCallback((type) => setViewFilters({ type }), []);
+
+  const changeTab = (key) => {
+    setViewFilters(NO_FILTERS);
+    setTab(key);
+  };
+
   const openActivityByFolio = (id) => {
     setTab("executions");
+    setEquipmentId(null);
     setCondition("");
     setTechnicianId("");
     setEvidence(false);
@@ -214,7 +298,11 @@ export default function HistoryPage() {
     setExporting(true);
     try {
       const { page: _p, pageSize: _s, ...filters } = params;
-      if (tab === "executions") await exportHistoryExecutions(filters, currentPlantId);
+      if (tab === "equipment" && equipmentId) await exportEquipmentHistory(equipmentId, { ...rangeFilters, ...viewFilters }, currentPlantId);
+      else if (tab === "equipment") await exportHistoryEquipment({ ...rangeFilters, ...viewFilters, q }, currentPlantId);
+      else if (tab === "consumption") await exportHistoryConsumption(eqFilters, currentPlantId);
+      else if (tab === "failures") await exportHistoryFailures({ ...eqFilters, ...viewFilters, q }, currentPlantId);
+      else if (tab === "executions") await exportHistoryExecutions(filters, currentPlantId);
       else await exportHistoryMovements(filters, currentPlantId);
       toast.success("Archivo CSV descargado");
     } catch (e) {
@@ -224,7 +312,10 @@ export default function HistoryPage() {
     }
   };
 
-  const meta = data.meta;
+  const isView = VIEWS.has(tab);
+  const inExpediente = tab === "equipment" && Boolean(equipmentId);
+  const costs = !isTech;
+  const meta = isView ? null : data.meta;
   const totals = meta?.totals || {};
   const filtersActive =
     tab === "executions" ? Boolean(condition || technicianId || evidence || q) : tab === "movements" ? Boolean(moveType || q) : Boolean(q);
@@ -247,14 +338,15 @@ export default function HistoryPage() {
             <div className="tch-kicker">Historial{currentPlant?.name ? ` · ${currentPlant.name}` : ""}</div>
             <h1 className="tch-title">Historial</h1>
             <div className="tch-sub">
-              Registro de actividades ejecutadas, consumos de lubricante y órdenes preventivas cerradas. Base para auditorías.
+              Todo lo que le ha pasado a cada equipo: actividades, consumos, fallas, análisis y órdenes preventivas. Base para auditorías.
             </div>
           </div>
           <div className="tch-head-actions">
+            {inExpediente ? null : (
             <label className="tch-search">
               <Icon name="search" size="sm" />
               <input
-                placeholder={tab === "movements" ? "Lubricante, motivo, equipo…" : "Folio, equipo, ruta, técnico…"}
+                placeholder={tab === "movements" ? "Lubricante, motivo, equipo…" : tab === "equipment" ? "Equipo, código, área…" : tab === "consumption" ? "Equipo o lubricante…" : tab === "failures" ? "Folio, equipo, descripción…" : "Folio, equipo, ruta, técnico…"}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 aria-label="Buscar en el historial"
@@ -265,11 +357,12 @@ export default function HistoryPage() {
                 </button>
               ) : null}
             </label>
-            <button type="button" className="tch-btn tch-btn-ghost" onClick={load} disabled={loading} aria-label="Actualizar">
+            )}
+            <button type="button" className="tch-btn tch-btn-ghost" onClick={() => (isView ? setRefreshKey((k) => k + 1) : load())} disabled={!isView && loading} aria-label="Actualizar">
               <Icon name="refresh" size="sm" /> Actualizar
             </button>
             {tab !== "olp" ? (
-              <button type="button" className="tch-btn tch-btn-primary" onClick={onExport} disabled={exporting || !meta?.total}>
+              <button type="button" className="tch-btn tch-btn-primary" onClick={onExport} disabled={exporting || (!isView && !meta?.total)}>
                 <Icon name="download" size="sm" /> {exporting ? "Exportando…" : "Exportar CSV"}
               </button>
             ) : null}
@@ -277,12 +370,8 @@ export default function HistoryPage() {
         </header>
 
         <div className="tch-tabs hst-tabs" role="tablist" aria-label="Sección del historial">
-          {[
-            ["executions", "Actividades", "check"],
-            ["movements", "Movimientos de inventario", "drop"],
-            ["olp", "Órdenes preventivas", "doc"],
-          ].map(([key, label, icon]) => (
-            <button key={key} type="button" role="tab" className="tch-tab" aria-selected={tab === key} aria-pressed={tab === key} onClick={() => setTab(key)}>
+          {TABS.map(([key, label, icon]) => (
+            <button key={key} type="button" role="tab" className="tch-tab" aria-selected={tab === key} aria-pressed={tab === key} onClick={() => changeTab(key)}>
               <Icon name={icon} size="sm" /> {label}
               {tab === key && meta ? <span className="tch-tab-count">{meta.total}</span> : null}
             </button>
@@ -314,6 +403,61 @@ export default function HistoryPage() {
           </div>
         </section>
 
+        {tab !== "olp" && equipmentOptions.length ? (
+          <div className="hst-eqfilter">
+            <label>
+              <Icon name="equipment" size="sm" />
+              <select className="eq-select" value={equipmentId || ""} onChange={(e) => (e.target.value ? setEquipmentId(Number(e.target.value)) : closeEquipment())} aria-label="Equipo">
+                <option value="">Todos los equipos</option>
+                {equipmentOptions.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name}
+                    {e.code ? ` · ${e.code}` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {equipmentId && tab !== "equipment" ? (
+              <>
+                <button type="button" className="tch-btn tch-btn-ghost" style={{ height: 36 }} onClick={() => openEquipment(equipmentId)}>
+                  Ver expediente
+                </button>
+                <button type="button" className="tch-icon-btn" onClick={closeEquipment} aria-label="Quitar filtro de equipo">
+                  <Icon name="close" size="sm" />
+                </button>
+              </>
+            ) : null}
+          </div>
+        ) : null}
+
+        {tab === "equipment" && currentPlantId ? (
+          equipmentId ? (
+            <EquipmentExpediente
+              key={`${currentPlantId}-${equipmentId}`}
+              equipmentId={equipmentId}
+              filters={rangeFilters}
+              refreshKey={refreshKey}
+              costs={costs}
+              isTech={isTech}
+              rangeText={rangeLabel(range.from, range.to)}
+              onBack={closeEquipment}
+              onOpenActivity={setDetail}
+              onOpenActivityId={openActivityId}
+              onOpenFailure={setFailure}
+              onType={setTimelineType}
+              onAllTime={preset === "all" ? null : () => applyPreset("all")}
+            />
+          ) : (
+            <EquipmentHistoryList key={currentPlantId} filters={rangeFilters} q={q} refreshKey={refreshKey} costs={costs} onOpen={openEquipment} onFilters={setViewFilters} />
+          )
+        ) : null}
+        {tab === "consumption" && currentPlantId ? (
+          <ConsumptionView key={currentPlantId} filters={eqFilters} q={q} refreshKey={refreshKey} costs={costs} onOpenEquipment={openEquipment} />
+        ) : null}
+        {tab === "failures" && currentPlantId ? (
+          <FailuresView key={currentPlantId} filters={eqFilters} q={q} refreshKey={refreshKey} onOpenEquipment={openEquipment} onOpenActivity={openActivityId} onOpenFailure={setFailure} onFilters={setViewFilters} />
+        ) : null}
+
         {badCondition && tab === "executions" ? (
           <div className="eq-banner" role="status">
             <span>
@@ -344,7 +488,7 @@ export default function HistoryPage() {
         ) : null}
 
         {/* Filtros */}
-        {tab !== "olp" ? (
+        {tab === "executions" || tab === "movements" ? (
           <div className="eq-filters">
             {tab === "executions" ? (
               <>
@@ -387,7 +531,7 @@ export default function HistoryPage() {
         ) : null}
 
         {/* Contenido */}
-        {loading && !data.items.length ? (
+        {isView ? null : loading && !data.items.length ? (
           <div className="hst-list" aria-busy="true">
             {Array.from({ length: 5 }).map((_, i) => (
               <div key={i} className="hst-row hst-skeleton" />
@@ -428,6 +572,7 @@ export default function HistoryPage() {
       </div>
 
       {detail ? <ActivityDrawer ex={detail} onClose={() => setDetail(null)} plantName={currentPlant?.name} /> : null}
+      {failure ? <FailureDrawer f={failure} onClose={() => setFailure(null)} onOpenActivity={openActivityId} onOpenEquipment={inExpediente ? null : openEquipment} /> : null}
     </MainLayout>
   );
 }
@@ -444,61 +589,6 @@ function Kpi({ icon, tone = "", value, total, label, onClick, active }) {
           {total != null ? <small> / {total}</small> : null}
         </div>
         <div className="tch-kpi-label">{label}</div>
-      </div>
-    </button>
-  );
-}
-
-function ConditionBadge({ value }) {
-  const c = conditionInfo(value);
-  return <span className={`eq-crit ${c.cls}`}>{c.label}</span>;
-}
-
-function activityTitle(ex) {
-  return ex?.route?.name || ex?.manualTitle || "Actividad";
-}
-
-function quantityText(ex) {
-  const qty = ex?.usedInputQuantity ?? ex?.usedQuantity;
-  if (qty == null) return null;
-  return `${fmtQty(qty)} ${ex?.usedInputUnit || ex?.route?.unit || ""}`.trim();
-}
-
-function ActivityRow({ ex, onOpen }) {
-  const eq = ex.equipment || ex.route?.equipment || {};
-  const qty = quantityText(ex);
-  const delay = delayInfo(ex.delayDays);
-  const cond = conditionInfo(ex.condition);
-  return (
-    <button type="button" className={`hst-row hst-act ${cond.cls}`} onClick={onOpen}>
-      <div className="hst-when">
-        <span className="hst-folio">#{ex.id}</span>
-        <span className="hst-date">{fmtDateTime(ex.executedAt)}</span>
-      </div>
-      <div className="hst-main">
-        <div className="hst-title">{activityTitle(ex)}</div>
-        <div className="hst-meta">
-          <span><Icon name="equipment" size="sm" /> {eq.name || "Sin equipo"}{eq.code ? ` · ${eq.code}` : ""}</span>
-          <span className="hst-kind">{KIND_LABEL[ex.kind] || "Actividad"}</span>
-        </div>
-      </div>
-      <div className="hst-cell">
-        <span className="hst-cell-label">Técnico</span>
-        <span className="hst-cell-value">{ex.technician?.name || "—"}</span>
-      </div>
-      <div className="hst-cell">
-        <span className="hst-cell-label">Consumo</span>
-        <span className="hst-cell-value">{qty || "—"}</span>
-      </div>
-      <div className="hst-badges">
-        <ConditionBadge value={ex.condition} />
-        {delay ? <span className={`hst-delay ${delay.cls}`}>{delay.label}</span> : null}
-        {ex.evidenceImage ? (
-          <span className="hst-ev" title="Con evidencia fotográfica"><Icon name="camera" size="sm" /></span>
-        ) : null}
-        {ex.observations ? (
-          <span className="hst-ev" title="Con observaciones"><Icon name="doc" size="sm" /></span>
-        ) : null}
       </div>
     </button>
   );
@@ -577,177 +667,5 @@ function OrderRow({ o, onOpen }) {
         <Icon name="chevronRight" size="sm" />
       </div>
     </button>
-  );
-}
-
-function Pager({ meta, page, pageSize, loading, onPage, onPageSize }) {
-  const pages = Math.max(1, meta.pages || 1);
-  const start = (page - 1) * pageSize + 1;
-  const end = Math.min(meta.total, page * pageSize);
-  return (
-    <div className="hst-pager">
-      <span className="hst-pager-info">
-        {start}–{end} de {meta.total}
-      </span>
-      <select className="eq-select" value={pageSize} onChange={(e) => onPageSize(Number(e.target.value))} aria-label="Registros por página">
-        {[25, 50, 100].map((n) => (
-          <option key={n} value={n}>{n} por página</option>
-        ))}
-      </select>
-      <div className="hst-pager-nav">
-        <button type="button" className="tch-icon-btn" disabled={loading || page <= 1} onClick={() => onPage(page - 1)} aria-label="Página anterior">
-          <Icon name="chevronLeft" size="sm" />
-        </button>
-        <span>
-          {page} / {pages}
-        </span>
-        <button type="button" className="tch-icon-btn" disabled={loading || page >= pages} onClick={() => onPage(page + 1)} aria-label="Página siguiente">
-          <Icon name="chevronRight" size="sm" />
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function ActivityDrawer({ ex, onClose, plantName }) {
-  useEffect(() => {
-    const onKey = (e) => e.key === "Escape" && onClose();
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
-    };
-  }, [onClose]);
-
-  const route = ex.route || null;
-  const eq = ex.equipment || route?.equipment || {};
-  const move = Array.isArray(ex.lubricantMovements) ? ex.lubricantMovements[0] || null : null;
-  const lub = route?.lubricant || move?.lubricant || null;
-  const delay = delayInfo(ex.delayDays);
-  const evidence = imgUrl(ex.evidenceImage);
-  const reference = imgUrl(route?.imageUrl);
-  const qty = quantityText(ex);
-  // Lo realmente descontado es el movimiento de inventario (en la unidad del lubricante).
-  const deducted = move
-    ? `${fmtQty(move.quantity)} ${move.lubricant?.unit || ""}`
-    : ex.usedConvertedQuantity != null
-    ? `${fmtQty(ex.usedConvertedQuantity)} ${ex.usedConvertedUnit || ""}`
-    : null;
-  const instructions = route?.instructions || ex.manualInstructions;
-
-  return (
-    <div className="inv-drawer-overlay tch-overlay hst-print-root" style={{ display: "flex", placeItems: "initial", padding: 0 }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside className="inv-drawer hst-drawer" role="dialog" aria-modal="true" aria-labelledby="hst-drawer-title">
-        <div className="inv-drawer-head">
-          <div style={{ minWidth: 0 }}>
-            <div className="tch-kicker">
-              Registro de actividad · Folio #{ex.id}
-              {plantName ? ` · ${plantName}` : ""}
-            </div>
-            <h2 id="hst-drawer-title" className="tch-modal-title" style={{ wordBreak: "break-word" }}>{activityTitle(ex)}</h2>
-            <div className="hst-drawer-badges">
-              <ConditionBadge value={ex.condition} />
-              <span className="hst-kind">{KIND_LABEL[ex.kind] || "Actividad"}</span>
-              {delay ? <span className={`hst-delay ${delay.cls}`}>{delay.label}</span> : null}
-            </div>
-          </div>
-          <div className="hst-drawer-actions">
-            <button type="button" className="tch-icon-btn" onClick={() => window.print()} aria-label="Imprimir registro" title="Imprimir registro">
-              <Icon name="doc" size="sm" />
-            </button>
-            <button type="button" className="tch-icon-btn" onClick={onClose} aria-label="Cerrar">
-              <Icon name="close" size="sm" />
-            </button>
-          </div>
-        </div>
-
-        <div className="inv-drawer-body">
-          <section className="hst-sec">
-            <h3>Ejecución</h3>
-            <dl className="eq-dl">
-              <dt>Ejecutada</dt>
-              <dd>{fmtDateTime(ex.executedAt)}</dd>
-              <dt>Programada</dt>
-              <dd>{fmtDateTime(ex.scheduledAt, false)}</dd>
-              <dt>Técnico</dt>
-              <dd>{ex.technician?.name ? `${ex.technician.name}${ex.technician.code ? ` · ${ex.technician.code}` : ""}` : "—"}</dd>
-            </dl>
-          </section>
-
-          <section className="hst-sec">
-            <h3>Equipo</h3>
-            <dl className="eq-dl">
-              <dt>Equipo</dt>
-              <dd>{eq.name || "—"}</dd>
-              <dt>Código</dt>
-              <dd>{eq.code || "—"}</dd>
-              <dt>Área</dt>
-              <dd>{eq.area?.name || "—"}</dd>
-              <dt>Ubicación</dt>
-              <dd>{eq.location || "—"}</dd>
-            </dl>
-          </section>
-
-          <section className="hst-sec">
-            <h3>Consumo de lubricante</h3>
-            <dl className="eq-dl">
-              <dt>Lubricante</dt>
-              <dd>{lub ? `${lub.name}${lub.code ? ` · ${lub.code}` : ""}` : route?.lubricantName || route?.lubricantType || "—"}</dd>
-              <dt>Cantidad registrada</dt>
-              <dd>{qty ? `${qty}${route?.points > 1 ? ` por punto × ${route.points} puntos` : ""}` : "—"}</dd>
-              <dt>Descontado del inventario</dt>
-              <dd>{deducted || "—"}</dd>
-              {move?.stockBefore != null && move?.stockAfter != null ? (
-                <>
-                  <dt>Stock</dt>
-                  <dd>
-                    {fmtQty(move.stockBefore)} → {fmtQty(move.stockAfter)} {move.lubricant?.unit || ""}
-                  </dd>
-                </>
-              ) : null}
-              {route?.method ? (
-                <>
-                  <dt>Método</dt>
-                  <dd>{route.method}</dd>
-                </>
-              ) : null}
-            </dl>
-          </section>
-
-          <section className="hst-sec">
-            <h3>Observaciones del técnico</h3>
-            <p className={`hst-text${ex.observations ? "" : " is-empty"}`}>{ex.observations || "Sin observaciones."}</p>
-          </section>
-
-          {instructions ? (
-            <section className="hst-sec">
-              <h3>Instrucciones</h3>
-              <p className="hst-text">{instructions}</p>
-            </section>
-          ) : null}
-
-          <section className="hst-sec">
-            <h3>Evidencia fotográfica</h3>
-            {evidence ? (
-              <a href={evidence} target="_blank" rel="noreferrer" className="hst-photo" title="Abrir en tamaño completo">
-                <img src={evidence} alt="Evidencia de la actividad" onError={(e) => { e.currentTarget.parentElement.style.display = "none"; }} />
-              </a>
-            ) : (
-              <p className="hst-text is-empty">Sin evidencia cargada.</p>
-            )}
-            {ex.evidenceNote ? <p className="hst-text">{ex.evidenceNote}</p> : null}
-          </section>
-
-          {reference ? (
-            <section className="hst-sec hst-noprint">
-              <h3>Referencia del punto</h3>
-              <img className="hst-ref" src={reference} alt="Referencia del punto de lubricación" onError={(e) => { e.currentTarget.style.display = "none"; }} />
-            </section>
-          ) : null}
-        </div>
-      </aside>
-    </div>
   );
 }
